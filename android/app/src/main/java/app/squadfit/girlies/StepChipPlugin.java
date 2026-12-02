@@ -49,6 +49,7 @@ public class StepChipPlugin extends Plugin {
         r.put("today", StepStore.todaySteps(c));
         r.put("lastAt", StepStore.prefs(c).getLong("lastAt", 0));
         r.put("error", StepStore.prefs(c).getString("err", ""));
+        r.put("reminders", Reminders.enabled(c));
         android.os.PowerManager pm = (android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE);
         r.put("batteryOk", pm == null || pm.isIgnoringBatteryOptimizations(c.getPackageName()));
         r.put("svcStart", StepStore.prefs(c).getLong("svcStart", 0));
@@ -112,6 +113,18 @@ public class StepChipPlugin extends Plugin {
         } catch (Exception e) {
             try { Intent i = new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); getContext().startActivity(i); } catch (Exception ignored) { }
         }
+        call.resolve(state());
+    }
+
+    /** Meal & water reminders: on/off, plus how much was logged today (so we only nudge when needed). */
+    @PluginMethod
+    public void setReminders(PluginCall call) {
+        android.content.SharedPreferences.Editor e = StepStore.prefs(getContext()).edit();
+        if (call.hasOption("enabled")) e.putBoolean("remind", Boolean.TRUE.equals(call.getBoolean("enabled", true)));
+        if (call.hasOption("meals")) e.putInt("mealsToday", call.getInt("meals", 0)).putString("countsDay", StepStore.today());
+        if (call.hasOption("water")) e.putInt("waterToday", call.getInt("water", 0)).putString("countsDay", StepStore.today());
+        e.apply();
+        Reminders.scheduleAll(getContext());
         call.resolve(state());
     }
 

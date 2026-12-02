@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat;
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
+        try { Reminders.scheduleAll(context); } catch (Exception ignored) { }
         if (!StepStore.enabled(context) || !StepChipPlugin.hasPermission(context)) return;
         try { ContextCompat.startForegroundService(context, new Intent(context, StepService.class)); } catch (Exception ignored) { }
     }

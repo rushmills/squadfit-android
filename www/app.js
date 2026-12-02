@@ -4,7 +4,7 @@ import { ic, tile } from './icons.js';
 import { createStepCounter } from './steps.js';
 
 // ============ Version check: phones always get the newest app ============
-const APP_VERSION = '202611231020';
+const APP_VERSION = '202611261020';
 async function checkForUpdate() {
   try {
     const r = await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' });
@@ -211,6 +211,7 @@ async function ensureChip() {
   const st = await chipStatus();
   if (!st?.available || st.running) return st;
   try { chipState = await nativePlugin('StepChip').start(); } catch { }
+  try { if (chipOn()) await nativePlugin('StepChip').setGoal({ goal: CFG.stepGoal || 10000 }); } catch { }   // widget's step ring
   // First time on: ask Samsung not to put SquadFit to sleep, so counting never stops
   if (chipOn() && chipState.batteryOk === false && !lsGet('squadfit-battery-asked')) {
     lsSet('squadfit-battery-asked', '1');
