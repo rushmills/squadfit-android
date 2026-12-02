@@ -123,6 +123,8 @@ public class StepChipPlugin extends Plugin {
         if (call.hasOption("enabled")) e.putBoolean("remind", Boolean.TRUE.equals(call.getBoolean("enabled", true)));
         if (call.hasOption("meals")) e.putInt("mealsToday", call.getInt("meals", 0)).putString("countsDay", StepStore.today());
         if (call.hasOption("water")) e.putInt("waterToday", call.getInt("water", 0)).putString("countsDay", StepStore.today());
+        if (call.hasOption("challenge")) e.putInt("challengeToday", call.getInt("challenge", 0)).putString("countsDay", StepStore.today());
+        if (call.hasOption("slots")) { try { com.getcapacitor.JSArray arr = call.getArray("slots"); if (arr != null) e.putString("slots", arr.toString()); } catch (Exception ignored) { } }
         e.apply();
         Reminders.scheduleAll(getContext());
         call.resolve(state());

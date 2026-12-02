@@ -4,7 +4,7 @@ import { ic, tile } from './icons.js';
 import { createStepCounter } from './steps.js';
 
 // ============ Version check: phones always get the newest app ============
-const APP_VERSION = '202611261020';
+const APP_VERSION = '202612021233';
 async function checkForUpdate() {
   try {
     const r = await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' });
@@ -91,6 +91,16 @@ const CATALOG = {
 };
 const MET = { 'Cardio': 7, 'Full Body': 8, 'Sports': 7, 'Stretching / Yoga': 2.5, 'Core / Abs': 4 };
 const MEALS = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
+// Quick picks: common meals with rough calories for a regular plate (tap, then adjust if you like)
+const QUICK_MEALS = [
+  ['Ackee & saltfish + 2 boiled dumplings', 650], ['Callaloo & saltfish + boiled banana', 400], ['Cornmeal porridge (1 bowl)', 350],
+  ['Peanut porridge (1 bowl)', 450], ['Fried dumpling (1)', 180], ['Bun & cheese', 450], ['Egg sandwich', 350],
+  ['Hard dough bread & butter (2 slices)', 300], ['Beef patty', 450], ['Patty in coco bread', 700],
+  ['Brown stew chicken + rice & peas', 750], ['Jerk chicken (quarter) + festival', 750], ['Curry goat + white rice', 700],
+  ['Oxtail + rice & peas', 850], ['Escovitch fish + bammy', 600], ['Steamed fish + crackers', 450],
+  ['Chicken foot soup (1 bowl)', 300], ['Red peas soup (1 bowl)', 400], ['Grilled chicken salad', 350],
+  ['Fruit (mango, banana or apple)', 100], ['Protein shake', 200], ['Smoothie', 250]
+];
 
 // ============ State ============
 let api, me, privateStats = null, profiles = [], goals = {};
@@ -211,13 +221,23 @@ async function ensureChip() {
   const st = await chipStatus();
   if (!st?.available || st.running) return st;
   try { chipState = await nativePlugin('StepChip').start(); } catch { }
-  try { if (chipOn()) await nativePlugin('StepChip').setGoal({ goal: CFG.stepGoal || 10000 }); } catch { }   // widget's step ring
+  try { if (chipOn()) await nativePlugin('StepChip').setGoal({ goal: ladderTarget(today()) }); } catch { }   // widget's step ring
+  reportCounts();
   // First time on: ask Samsung not to put SquadFit to sleep, so counting never stops
   if (chipOn() && chipState.batteryOk === false && !lsGet('squadfit-battery-asked')) {
     lsSet('squadfit-battery-asked', '1');
     try { await nativePlugin('StepChip').askBattery(); } catch { }
   }
   return chipState;
+}
+// Tell the phone how many meals / glasses of water are logged today, so reminders only nudge when needed
+async function reportCounts() {
+  const C = nativePlugin('StepChip'); if (!C || !me) return;
+  try {
+    const t = today();
+    const [meals, water] = await Promise.all([api.list('meals', { userId: me.id, from: t, to: t }), api.listWater({ from: t, to: t })]);
+    await C.setReminders({ meals: meals.length, water: water.find(w => w.user_id === me.id)?.glasses || 0 });
+  } catch { }
 }
 const chipOn = () => !!(chipState?.available && chipState.permission && chipState.running);
 
@@ -405,15 +425,15 @@ function renderSquadCode(msg) {
 }
 
 // ============ Shell ============
-const ICONS = { today: ic('home', 24), calendar: ic('calendar', 24), track: ic('plus', 26, { sw: 2.5 }), food: ic('utensils', 24), me: ic('user', 24) };
+const ICONS = { today: ic('home', 24), plan: ic('trophy', 24), calendar: ic('calendar', 24), track: ic('plus', 26, { sw: 2.5 }), food: ic('utensils', 24), me: ic('user', 24) };
 function render() {
-  const tabs = [['today', 'Today'], ['calendar', 'Calendar'], ['track', ''], ['food', 'Food'], ['me', 'Me']];
+  const tabs = [['today', 'Today'], ['plan', 'Plan'], ['track', ''], ['calendar', 'Calendar'], ['food', 'Food'], ['me', 'Me']];
   $('#app').innerHTML = `<div id="main"></div>
   <nav class="tabs">${tabs.map(([k, l]) => k === 'track'
     ? `<button data-tab="track" class="${state.tab === k ? 'on' : ''}" aria-label="Log"><div class="plus">${ICONS.track}</div></button>`
     : `<button data-tab="${k}" class="${state.tab === k ? 'on' : ''}">${ICONS[k]}${l}</button>`).join('')}</nav>`;
   $$('nav.tabs button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
-  ({ today: renderToday, calendar: renderCalendar, track: renderTrack, food: renderFood, me: renderMe })[state.tab]();
+  ({ today: renderToday, plan: renderPlan, calendar: renderCalendar, track: renderTrack, food: renderFood, me: renderMe })[state.tab]();
 }
 const demoBanner = () => '';
 // Private progress: someone else's private walks, food, workouts etc. are never shown (the database won't send them)
@@ -497,7 +517,7 @@ async function renderToday() {
   profiles.filter(hiddenFor).map(p => [p, prOf(p.id)?.week_rank || profiles.length]).sort((a, b) => a[1] - b[1])
     .forEach(([p, r]) => ranked.splice(Math.min(r - 1, ranked.length), 0, p));
   const hour = new Date().getHours();
-  const goal = CFG.stepGoal || 10000, pct = Math.min(1, mine.steps / goal), C = 2 * Math.PI * 52;
+  const goal = ladderTarget(t), pct = Math.min(1, mine.steps / goal), C = 2 * Math.PI * 52;   // this week's step ladder target
   const myStreak = streak(me.id, data.acts, data.wos);
   const range = state.range || 7;
 
@@ -521,7 +541,7 @@ async function renderToday() {
   const yWos = data.wos.filter(w => w.user_id === me.id && w.day === addDays(t, -1));
   const focus = mine.workouts ? { title: 'Workout done', sub: `${mine.workouts} logged today. Keep it going!`, tag: 'Completed', icon: 'check', act: null }
     : yWos.length ? { title: 'Same as yesterday?', sub: yWos.map(w => w.exercise).slice(0, 2).join(' + ') + (yWos.length > 2 ? ` +${yWos.length - 2}` : ''), tag: 'Copy workout', icon: 'copy', act: 'copy' }
-    : { title: 'Move your body', sub: '30 min workout', tag: 'Start now', icon: 'dumbbell', act: 'log' };
+    : { title: 'Move your body', sub: 'Pick a workout video in your Plan', tag: 'Start now', icon: 'dumbbell', act: 'log' };
 
   // Achievements
   const best = Math.max(0, ...Array.from({ length: 30 }, (_, i) => dayTotals(me.id, addDays(t, -i), data).steps));
@@ -622,10 +642,10 @@ async function renderToday() {
   $('#q-live').onclick = () => { state.tab = 'track'; state.trackMode = 'move'; render(); };
   $('#q-workout').onclick = () => { state.tab = 'track'; state.trackMode = 'workout'; render(); };
   $('#q-meal').onclick = () => { state.viewUser = me.id; state.foodDay = t; state.tab = 'food'; render(); openMealSheet(t); };
-  $('#q-water').onclick = async () => { await api.setWater(t, myWater + 1); toast(`${myWater + 1} glass${myWater ? 'es' : ''} of water today`); renderToday(); };
+  $('#q-water').onclick = async () => { await api.setWater(t, myWater + 1); reportCounts(); toast(`${myWater + 1} glass${myWater ? 'es' : ''} of water today`); renderToday(); };
   $('#focus').onclick = async () => {
     if (focus.act === 'copy') { await copyWorkouts(yWos); }
-    else if (focus.act === 'log') { state.tab = 'track'; state.trackMode = 'workout'; render(); }
+    else if (focus.act === 'log') { state.tab = 'plan'; render(); }
   };
   $$('#range button').forEach(b => b.onclick = () => { state.range = +b.dataset.r; renderToday(); });
   $$('.person[data-u]').forEach(el => el.onclick = () => { state.viewUser = el.dataset.u; state.tab = 'calendar'; render(); });
@@ -1513,7 +1533,7 @@ async function renderFood() {
   $('#d-next').onclick = () => { if (day < today()) { state.foodDay = addDays(day, 1); renderFood(); } };
   if (mineView) {
     $('#add-meal').onclick = () => openMealSheet(day);
-    $$('.water [data-g]').forEach(b => b.onclick = async () => { let g = +b.dataset.g; if (g === glasses && b.classList.contains('on')) g--; await api.setWater(day, g); renderFood(); });
+    $$('.water [data-g]').forEach(b => b.onclick = async () => { let g = +b.dataset.g; if (g === glasses && b.classList.contains('on')) g--; await api.setWater(day, g); reportCounts(); renderFood(); });
   }
   bindDeletes(main, renderFood);
 }
@@ -1548,6 +1568,8 @@ function openMealSheet(day) {
   openSheet(`<h3>Add a meal · ${esc(prettyDay(day))}</h3>
     <form id="meal-form">
       <label class="field"><span>Meal</span><select name="meal_type">${MEALS.map(m => `<option ${m === g ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+      <label class="field"><span>Quick pick <span class="opt">tap one, then change it if you like</span></span></label>
+      <div class="quickpicks">${QUICK_MEALS.map(([n, c], i) => `<button type="button" data-qm="${i}">${esc(n)} <em>${c}</em></button>`).join('')}</div>
       <label class="field"><span>What did you eat?</span><textarea name="description" required maxlength="200" placeholder="e.g. Ackee and saltfish with 2 boiled dumplings"></textarea></label>
       <label class="field"><span>Calories <span class="opt">optional</span></span><input name="calories" type="number" min="0" inputmode="numeric"></label>
       <label class="field"><span>Photo of your meal <span class="opt">optional</span></span>
@@ -1559,6 +1581,11 @@ function openMealSheet(day) {
     </form>`, (sheet) => {
     const fileIn = $('input[type=file]', sheet);
     const drop = $('#photo-drop', sheet), pv = $('#meal-preview', sheet);
+    $$('[data-qm]', sheet).forEach(b => b.onclick = () => {
+      const [n, c] = QUICK_MEALS[+b.dataset.qm], f = $('#meal-form', sheet);
+      f.description.value = n; f.calories.value = c;
+      $$('[data-qm]', sheet).forEach(x => x.classList.toggle('on', x === b));
+    });
     drop.onclick = (e) => { if (!e.target.closest('#photo-x')) fileIn.click(); };
     fileIn.onchange = () => { const f = fileIn.files[0]; if (f) { pv.src = URL.createObjectURL(f); drop.classList.add('has'); } };
     $('#photo-x', sheet).onclick = (e) => { e.preventDefault(); e.stopPropagation(); fileIn.value = ''; pv.removeAttribute('src'); drop.classList.remove('has'); };
@@ -1576,9 +1603,219 @@ function openMealSheet(day) {
           photo_path = await api.uploadPhoto(blob);
         }
         await api.insert('meals', { day, meal_type: f.get('meal_type'), description: f.get('description').trim(), calories: num(f.get('calories')), photo_path });
-        closeSheet(); toast('Meal logged'); renderFood();
+        closeSheet(); toast('Meal logged'); reportCounts(); renderFood();
       } catch (ex) { $('#meal-err', sheet).textContent = ex.message; btn.disabled = false; btn.textContent = 'Save meal'; }
     };
+  });
+}
+
+
+// ============ PLAN: step ladder, workout days (videos), 30-day challenges, step challenges ============
+// Daily step target: 7,000 in the week of Nov 30 2026, +1,000 every week, up to 15,000
+const LADDER_START = '2026-11-30';
+const weekIndex = (day) => Math.max(0, Math.floor((new Date(day + 'T12:00:00') - new Date(LADDER_START + 'T12:00:00')) / (7 * 864e5)));
+const ladderTarget = (day) => Math.min(15000, 7000 + 1000 * weekIndex(day));
+const weekMonday = (day) => { const d = new Date(day + 'T12:00:00'); const dow = (d.getDay() + 6) % 7; return addDays(day, -dow); };
+
+// 3 workout days a week; pick any one video for the day. Weight days suggest going a little heavier each week.
+const PROGRAM = [
+  { key: 'strength', title: 'Full body strength', sub: 'Dumbbells · 30 min', weights: true, cal: 7, videos: [
+    { id: 'GViX8riaHX4', title: '30 Min Full Body Dumbbell Workout', by: 'Caroline Girvan', min: 30 },
+    { id: '2NbL_byl370', title: '30 Min Full Body Strength (Dumbbells)', by: 'Heather Robertson', min: 30 },
+    { id: 'qbrHi6ddIeA', title: '30 Minute Full Body Sweat With Weights', by: 'Grow with Jo', min: 30 }] },
+  { key: 'cardio', title: 'Cardio', sub: 'No equipment · 20–30 min', weights: false, cal: 9, videos: [
+    { id: 'N-2MMkhBfm4', title: '2 Mile Fast Walk at Home', by: 'Grow with Jo', min: 25 },
+    { id: 'zBTz636KeMA', title: '30 Min Full Body HIIT (No Equipment)', by: 'Heather Robertson', min: 30 },
+    { id: 'H2U3HwAyBXg', title: '20 Min Full Body for Total Beginners', by: 'MadFit', min: 20 },
+    { id: 'tNaoARG9E8w', title: '15 Min Jump Rope HIIT', by: 'MadFit', min: 15 }] },
+  { key: 'lower', title: 'Legs, booty & core', sub: 'Dumbbells · 30 min', weights: true, cal: 7, videos: [
+    { id: 'ccUElj0LB5A', title: '30 Min Booty / Leg Workout (Dumbbell)', by: 'MadFit', min: 30 },
+    { id: 'Q3aYsLpAogA', title: 'Full Body HIIT With Weights · 30 Min', by: 'Heather Robertson', min: 30 },
+    { id: 'T02SY6MT2gk', title: '15 Min Deep Core Workout', by: 'Chloe Ting', min: 15 }] }
+];
+
+// 30-day challenges: a little more each day, rest every 7th day
+const REP_CHALLENGES = [
+  { key: 'squat', title: 'Squat challenge', unit: 'squats', start: 20, step: 5, icon: 'dumbbell', video: null },
+  { key: 'abs', title: 'Core / abs challenge', unit: 'sec plank', start: 20, step: 5, icon: 'zap', video: 'T02SY6MT2gk' },
+  { key: 'skip', title: 'Skipping challenge', unit: 'skips', start: 100, step: 25, icon: 'activity', video: 'tNaoARG9E8w' }
+];
+const repFor = (c, n) => c.start + c.step * (n - 1);
+const isRest = (n) => n % 7 === 0;
+
+// Step challenges (the app checks most of them off by itself)
+const STEP_CHALLENGES = [
+  { key: 'diamond', emoji: '💎', title: 'Diamond Dash', goal: '15,000 steps in one day' },
+  { key: 'rainbow', emoji: '🌈', title: 'Rainbow Route', goal: '2,000 steps every hour for 5 hours in a row' },
+  { key: 'butterfly', emoji: '🦋', title: 'Butterfly Transformation', goal: '1,000 more steps than the day before, 7 days running' },
+  { key: 'star', emoji: '⭐', title: 'Star Walker', goal: '50,000 steps this week' },
+  { key: 'rhythm', emoji: '💃', title: 'Rhythm & Steps', goal: '5,000 steps dancing or working out', manual: true },
+  { key: 'blossom', emoji: '🌺', title: 'Blossom Trail', goal: 'Walk 30 minutes a day for 7 days' },
+  { key: 'limitless', emoji: '🚀', title: 'Limitless Steps', goal: '70,000 steps this week' },
+  { key: 'sister', emoji: '👭', title: 'Sister Squad Step Race', goal: 'Teams of 2 race Mon–Fri' },
+  { key: 'golden', emoji: '🏆', title: 'Golden Footprints', goal: '100,000 steps in two weeks' },
+  { key: 'princess', emoji: '🎀', title: 'Princess Pace', goal: '9,000+ steps a day for 10 days in a row' },
+  { key: 'sparkle', emoji: '🌟', title: 'Sparkle & Stride', goal: 'A scenic walk and 12,000 steps in a day', manual: true },
+  { key: 'fearless', emoji: '💖', title: 'Fearless Females', goal: '15,000 steps plus a workout in one day' }
+];
+
+const isProg = (w) => w.category === 'Program';
+const isChal = (w) => w.category === 'Challenge';
+const noteKey = (w) => String(w.notes || '');
+
+function stepChallengeStatus(c, uid, t, data) {
+  const st = (d) => dayTotals(uid, d, data).steps;
+  const days = (n, end = t) => Array.from({ length: n }, (_, i) => addDays(end, -i));
+  const mon = weekMonday(t), week = Array.from({ length: 7 }, (_, i) => addDays(mon, i)).filter(d => d <= t);
+  const wos = data.wos.filter(w => w.user_id === uid);
+  const runLen = (test) => { let best = 0, cur = 0; for (const d of days(60).reverse()) { cur = test(d) ? cur + 1 : 0; best = Math.max(best, cur); } let now = 0; for (const d of days(60)) { if (test(d)) now++; else if (d !== t) break; } return { best, now }; };
+  switch (c.key) {
+    case 'diamond': { const b = Math.max(...days(60).map(st)); return { done: b >= 15000, pct: Math.min(1, st(t) / 15000), txt: `${fmtInt(st(t))} / 15,000 today` }; }
+    case 'star': case 'limitless': { const goal = c.key === 'star' ? 50000 : 70000, s = week.reduce((a, d) => a + st(d), 0); return { done: s >= goal, pct: Math.min(1, s / goal), txt: `${fmtInt(s)} / ${fmtInt(goal)} this week` }; }
+    case 'golden': { const s = days(14).reduce((a, d) => a + st(d), 0); return { done: s >= 100000, pct: Math.min(1, s / 100000), txt: `${fmtInt(s)} / 100,000 in the last 14 days` }; }
+    case 'princess': { const r = runLen(d => st(d) >= 9000); return { done: r.best >= 10, pct: Math.min(1, r.now / 10), txt: `${r.now} / 10 days in a row` }; }
+    case 'butterfly': { const r = runLen(d => st(d) > 0 && st(d) >= st(addDays(d, -1)) + 1000); return { done: r.best >= 7, pct: Math.min(1, r.now / 7), txt: `${r.now} / 7 days up` }; }
+    case 'blossom': { const walkMin = (d) => data.acts.filter(a => a.user_id === uid && a.day === d && a.source !== 'phone').reduce((s, a) => s + (+a.duration_min || 0), 0); const r = runLen(d => walkMin(d) >= 30); return { done: r.best >= 7, pct: Math.min(1, r.now / 7), txt: `${r.now} / 7 days · ${Math.round(walkMin(t))} min walked today` }; }
+    case 'fearless': { const ok = (d) => st(d) >= 15000 && wos.some(w => w.day === d && !isChal(w)); const b = days(60).some(ok); return { done: b, pct: Math.min(1, st(t) / 15000) * (wos.some(w => w.day === t && !isChal(w)) ? 1 : 0.9), txt: `${fmtInt(st(t))} / 15,000 today · workout ${wos.some(w => w.day === t && !isChal(w)) ? '✓' : 'not yet'}` }; }
+    case 'rhythm': { const b = wos.some(w => isChal(w) && noteKey(w) === 'sc:rhythm'); return { done: b, pct: b ? 1 : 0, txt: b ? 'Done!' : 'Tap "I did it" after a dance or workout session' }; }
+    case 'sparkle': { const scenic = wos.find(w => isChal(w) && noteKey(w) === 'sc:sparkle'); const b = !!scenic && st(scenic.day) >= 12000; return { done: b, pct: scenic ? Math.min(1, st(scenic.day) / 12000) : Math.min(1, st(t) / 12000) * 0.9, txt: scenic ? `Scenic walk ✓ · ${fmtInt(st(scenic.day))} / 12,000 that day` : `${fmtInt(st(t))} / 12,000 today · tap "Scenic walk" when you do one` }; }
+    case 'rainbow': {
+      if (uid !== me.id) return { done: lsGet('squadfit-rainbow-' + uid) === '1', pct: 0, txt: '' };
+      const mins = chipState?.minutes || {}; let best = 0;
+      for (const m of Object.values(mins)) { const hrs = Array(24).fill(0); for (const [k, v] of Object.entries(m || {})) hrs[Math.floor(+k / 60)] += +v || 0; let cur = 0; for (const h of hrs) { cur = h >= 2000 ? cur + 1 : 0; best = Math.max(best, cur); } }
+      if (best >= 5) lsSet('squadfit-rainbow-' + me.id, '1');
+      const done = best >= 5 || lsGet('squadfit-rainbow-' + me.id) === '1';
+      return { done, pct: Math.min(1, best / 5), txt: chipState ? `${best} / 5 hours in a row` : 'Needs the Android app (counts steps each hour)' };
+    }
+  }
+  return { done: false, pct: 0, txt: '' };
+}
+
+// Sister Squad race: teams of 2 that change every week, Mon–Fri steps
+function squadRace(t, data) {
+  const ppl = [...profiles].sort((a, b) => a.username.localeCompare(b.username));
+  if (ppl.length < 4) return null;
+  const pairings = [[[0, 1], [2, 3]], [[0, 2], [1, 3]], [[0, 3], [1, 2]]];
+  const pick = pairings[weekIndex(t) % 3], mon = weekMonday(t);
+  const days = Array.from({ length: 5 }, (_, i) => addDays(mon, i)).filter(d => d <= t);
+  return pick.map(team => { const mem = team.map(i => ppl[i]).filter(Boolean); return { mem, steps: mem.reduce((s, p) => s + days.reduce((a, d) => a + (hiddenFor(p) ? 0 : dayTotals(p.id, d, data).steps), 0), 0) }; });
+}
+
+async function renderPlan() {
+  const main = $('#main'), t = today(), mon = weekMonday(t);
+  const data = await loadRange(addDays(t, -60), t);
+  const target = ladderTarget(t), wk = weekIndex(t) + 1;
+  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(mon, i));
+  const myWos = data.wos.filter(w => w.user_id === me.id);
+  const progThisWeek = (key) => myWos.find(w => isProg(w) && noteKey(w).startsWith('prog:' + key) && w.day >= mon);
+  const lastProg = (key) => myWos.filter(w => isProg(w) && noteKey(w).startsWith('prog:' + key) && w.weight).sort((a, b) => (a.day < b.day ? 1 : -1))[0];
+  const chalDone = (key) => myWos.filter(w => isChal(w) && noteKey(w).startsWith('ch:' + key + ':'));
+  const race = squadRace(t, data);
+  const sessionsDone = PROGRAM.filter(p => progThisWeek(p.key)).length;
+
+  main.innerHTML = `<div class="screen">
+    ${demoBanner()}
+    <div class="topbar"><h1>Plan</h1></div>
+
+    <div class="card deep">
+      <div class="row between"><span class="eyebrow">Step ladder · week ${wk}</span><span class="pill">${ic('target', 13)} ${fmtInt(target)} a day</span></div>
+      <div class="ladder">${weekDays.map(d => { const s = dayTotals(me.id, d, data).steps, hit = s >= ladderTarget(d), fut = d > t;
+        return `<div class="ld ${hit ? 'hit' : ''} ${d === t ? 'today' : ''} ${fut ? 'fut' : ''}"><span>${new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'narrow' })}</span><i>${hit ? ic('check', 14, { sw: 3 }) : fut ? '' : Math.round(Math.min(1, s / ladderTarget(d)) * 100) + '%'}</i></div>`; }).join('')}</div>
+      <p class="muted small" style="margin:8px 0 0">${target < 15000 ? `Next week: ${fmtInt(target + 1000)} a day. It goes up 1,000 every week until 15,000.` : 'You\'re at the top of the ladder: 15,000 a day. Keep it up!'}</p>
+    </div>
+
+    <div class="section-title">Workout days <span class="muted small" style="font-weight:600">· ${sessionsDone}/3 this week</span></div>
+    ${PROGRAM.map((p, i) => { const done = progThisWeek(p.key), last = lastProg(p.key);
+      const sug = p.weights ? (last ? (last.day >= mon ? +last.weight : +last.weight + (+last.weight >= 15 ? 5 : 2.5)) : null) : null;
+      return `<div class="card prog ${done ? 'done' : ''}">
+        <div class="row between"><div><span class="eyebrow">Day ${i + 1}</span><h3 style="margin:2px 0 0">${esc(p.title)}</h3><div class="muted small">${esc(p.sub)}</div></div>
+          ${done ? `<span class="okay big">${ic('check', 18, { sw: 3 })}</span>` : ''}</div>
+        ${p.weights ? `<div class="small" style="margin:8px 0 2px">${last ? `Last time: <b>${fmt1(last.weight)} lb</b>${done ? '' : ` · try <b>${fmt1(sug)} lb</b> this week 💪`}` : 'Log the weight you use, and next week we\'ll suggest a little heavier.'}</div>` : ''}
+        <div class="vids">${p.videos.map(v => `<button class="vid" data-prog="${p.key}" data-vid="${v.id}"><img src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" loading="lazy"><span class="play">${ic('play', 18)}</span><b>${esc(v.title)}</b><small>${esc(v.by)} · ${v.min} min</small></button>`).join('')}</div>
+      </div>`; }).join('')}
+
+    <div class="section-title">30-day challenges</div>
+    ${REP_CHALLENGES.map(c => { const doneRows = chalDone(c.key), n = doneRows.length + 1, todayDone = doneRows.some(w => w.day === t), finished = n > 30;
+      return `<div class="card rep"><div class="row" style="gap:12px">${tile(c.icon, finished ? 'gold' : 'pink', 20)}<div class="grow"><b>${esc(c.title)}</b>
+        <div class="muted small">${finished ? 'All 30 days done! 🏆' : todayDone ? `Day ${n - 1} done today ✓ · tomorrow: ${isRest(n) ? 'rest day' : repFor(c, n) + ' ' + c.unit}` : `Day ${n} of 30 · today: <b>${isRest(n) ? 'Rest day 😌' : repFor(c, n) + ' ' + c.unit}</b>`}</div>
+        <div class="bar"><i style="width:${Math.min(100, (n - 1) / 30 * 100)}%"></i></div></div></div>
+        ${!finished && !todayDone ? `<div class="row" style="gap:8px;margin-top:10px">${c.video ? `<button class="btn sm grow" data-rvid="${c.video}">${ic('play', 14)} Follow along</button>` : ''}<button class="btn sm primary grow" data-rep="${c.key}">${ic('check', 14)} ${isRest(n) ? 'Rested' : 'Done'}</button></div>` : ''}
+      </div>`; }).join('')}
+
+    <div class="section-title">Step challenges</div>
+    ${race ? `<div class="card"><div class="row between"><b>👭 Sister Squad Step Race</b><span class="muted small">Mon–Fri</span></div>
+      <div class="race">${race.map((tm, i) => `<div class="team ${race[0].steps === race[1].steps ? '' : (tm.steps >= race[1 - i].steps ? 'lead' : '')}"><div class="row" style="gap:4px">${tm.mem.map(p => avatar(p, 'sm')).join('')}</div><div class="small">${tm.mem.map(p => esc(p.display_name)).join(' & ')}</div><b>${fmtInt(tm.steps)}</b></div>`).join('<div class="vs">vs</div>')}</div>
+      <div class="muted small">New teams every Monday.</div></div>` : ''}
+    <div class="card">${STEP_CHALLENGES.filter(c => c.key !== 'sister').map(c => { const s = stepChallengeStatus(c, me.id, t, data);
+      const others = profiles.filter(p => p.id !== me.id && !hiddenFor(p) && c.key !== 'rainbow' && stepChallengeStatus(c, p.id, t, data).done);
+      return `<div class="sc ${s.done ? 'done' : ''}"><div class="emo">${c.emoji}</div><div class="grow"><b>${esc(c.title)}</b> ${s.done ? `<span class="okay">${ic('check', 12, { sw: 3 })}</span>` : ''}
+        <div class="muted small">${esc(c.goal)}</div>${s.done ? '' : `<div class="bar"><i style="width:${Math.round(s.pct * 100)}%"></i></div>`}<div class="small" style="margin-top:3px">${esc(s.txt)}</div>
+        ${others.length ? `<div class="row" style="gap:4px;margin-top:4px">${others.map(p => avatar(p, 'sm')).join('')}<span class="muted small">done it too</span></div>` : ''}
+        ${c.key === 'rhythm' && !s.done ? `<button class="btn sm" data-sc="rhythm" style="margin-top:6px">💃 I did it</button>` : ''}
+        ${c.key === 'sparkle' && !s.done && !myWos.some(w => isChal(w) && noteKey(w) === 'sc:sparkle' && w.day === t) ? `<button class="btn sm" data-sc="sparkle" style="margin-top:6px">🌟 Scenic walk today</button>` : ''}
+      </div></div>`; }).join('')}</div>
+  </div>`;
+
+  $$('[data-vid]').forEach(b => b.onclick = () => openWorkoutVideo(PROGRAM.find(p => p.key === b.dataset.prog), b.dataset.vid, lastProg(b.dataset.prog), progThisWeek(b.dataset.prog)));
+  $$('[data-rvid]').forEach(b => b.onclick = () => openVideoOnly(b.dataset.rvid));
+  $$('[data-rep]').forEach(b => b.onclick = async () => {
+    const c = REP_CHALLENGES.find(x => x.key === b.dataset.rep), n = chalDone(c.key).length + 1;
+    b.disabled = true;
+    try {
+      await api.insert('workouts', { day: t, category: 'Challenge', exercise: c.title, reps: isRest(n) ? null : repFor(c, n), notes: `ch:${c.key}:${n}`, duration_min: isRest(n) ? null : (c.key === 'skip' ? Math.max(2, Math.round(repFor(c, n) / 100)) : 3) });
+      toast(isRest(n) ? 'Rest day ticked off 😌' : n === 30 ? `${c.title} complete! 🏆` : `Day ${n} done! 🔥`); renderPlan();
+    } catch (e) { toast(e.message); b.disabled = false; }
+  });
+  $$('[data-sc]').forEach(b => b.onclick = async () => {
+    const c = STEP_CHALLENGES.find(x => x.key === b.dataset.sc); b.disabled = true;
+    try { await api.insert('workouts', { day: t, category: 'Challenge', exercise: c.title, notes: 'sc:' + c.key }); toast(c.key === 'rhythm' ? 'Rhythm & Steps done! 💃' : 'Scenic walk noted 🌟 Hit 12,000 today to finish it'); renderPlan(); }
+    catch (e) { toast(e.message); b.disabled = false; }
+  });
+}
+
+// YouTube player inside the app (full screen allowed). When the video ends, the workout ticks itself off.
+let ytApi = null;
+const loadYT = () => ytApi ||= new Promise((res) => {
+  if (window.YT?.Player) return res(window.YT);
+  const prev = window.onYouTubeIframeAPIReady;
+  window.onYouTubeIframeAPIReady = () => { prev?.(); res(window.YT); };
+  const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = () => { ytApi = null; res(null); }; document.head.append(s);
+  setTimeout(() => res(window.YT?.Player ? window.YT : null), 8000);
+});
+async function mountPlayer(box, id, onEnd) {
+  const YT = await loadYT();
+  if (!YT?.Player) { box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${id}?playsinline=1&rel=0" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`; return null; }
+  box.innerHTML = '<div></div>';
+  return new YT.Player(box.firstChild, { videoId: id, host: 'https://www.youtube-nocookie.com', playerVars: { playsinline: 1, rel: 0, modestbranding: 1, fs: 1 },
+    events: { onStateChange: (e) => { if (e.data === 0) onEnd?.(); } } });
+}
+function openVideoOnly(id) {
+  openSheet(`<div class="yt" id="yt-box"></div><p class="small muted" style="margin:8px 2px">Tap ⛶ on the video for full screen. <a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener" style="color:var(--accent)">Open in YouTube</a></p><button class="btn ghost block" id="yt-close">Close</button>`, async (sh) => {
+    $('#yt-close', sh).onclick = closeSheet; await mountPlayer($('#yt-box', sh), id);
+  });
+}
+function openWorkoutVideo(p, id, last, doneAlready) {
+  const v = p.videos.find(x => x.id === id), mon = weekMonday(today());
+  const sug = p.weights ? (last ? (last.day >= mon ? +last.weight : +last.weight + (+last.weight >= 15 ? 5 : 2.5)) : '') : '';
+  openSheet(`<h3 style="margin-bottom:4px">${esc(p.title)}</h3><div class="muted small" style="margin-bottom:10px">${esc(v.title)} · ${esc(v.by)}</div>
+    <div class="yt" id="yt-box"></div>
+    <p class="small muted" style="margin:8px 2px">Tap ⛶ on the video for full screen. It ticks itself off when the video ends. <a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener" style="color:var(--accent)">Open in YouTube</a></p>
+    ${p.weights ? `<label class="field"><span>Weight you used <span class="opt">lb, each hand</span></span><input id="wo-weight" type="number" inputmode="decimal" step="0.5" min="0" value="${sug}"></label>` : ''}
+    <div class="err" id="wo-err"></div>
+    <button class="btn primary block" id="wo-done">${ic('check', 16)} ${doneAlready ? 'Log it again' : 'Mark as done'}</button>
+    <button class="btn ghost block" id="yt-close" style="margin-top:6px">Close</button>`, async (sh) => {
+    let saved = false;
+    const save = async (auto) => {
+      if (saved) return; saved = true;
+      const wt = p.weights ? num($('#wo-weight', sh)?.value) : null;
+      try {
+        await api.insert('workouts', { day: today(), category: 'Program', exercise: `${p.title} · ${v.by}`, weight: wt, weight_unit: 'lb', duration_min: v.min, calories: Math.round(v.min * p.cal), notes: `prog:${p.key}:${id}` });
+        toast(auto ? `${p.title} done! Ticked off ✅` : `${p.title} logged ✅`); closeSheet(); if (state.tab === 'plan') renderPlan();
+      } catch (e) { saved = false; $('#wo-err', sh).textContent = e.message; }
+    };
+    $('#wo-done', sh).onclick = () => save(false);
+    $('#yt-close', sh).onclick = closeSheet;
+    await mountPlayer($('#yt-box', sh), id, () => save(true));
   });
 }
 
@@ -1650,6 +1887,7 @@ function renderMe() {
     renderMe();
   });
   $('#chip-battery') && ($('#chip-battery').onclick = async () => { try { await nativePlugin('StepChip').askBattery(); } catch { } setTimeout(async () => { await chipStatus(); renderMe(); }, 4000); });
+  $('#remind-tg') && ($('#remind-tg').onchange = async (e) => { try { chipState = await nativePlugin('StepChip').setReminders({ enabled: e.target.checked }); } catch { } toast(e.target.checked ? 'Reminders on 🔔' : 'Reminders off'); });
   $('#chip-off') && ($('#chip-off').onclick = async () => { try { chipState = await nativePlugin('StepChip').stop(); } catch { } toast('All-day counting is off'); renderMe(); });
   $('#hc-settings') && ($('#hc-settings').onclick = () => nativeHealth()?.openHealthConnectSettings?.().catch(() => toast('Open Health Connect from your phone settings')));
   $('#clear-walks') && ($('#clear-walks').onclick = () => openSheet(`<h3>Clear my data</h3>
@@ -1708,6 +1946,8 @@ function phoneStepsCard() {
         <div class="row between" style="margin-bottom:12px"><b>Today</b><b>${fmtInt(chipState.today || 0)} steps</b></div>
         <p class="muted small" style="margin-top:0">You'll see a quiet "steps today" note in your notifications. That's what keeps it counting. It starts again by itself if your phone restarts.</p>
         ${chipState.batteryOk === false ? `<div class="notice" style="margin-bottom:10px">Samsung may put SquadFit to sleep and stop the counting. Tap below, then choose <b>Allow</b>.</div><button class="btn block" id="chip-battery">Keep SquadFit counting (battery)</button>` : ''}
+        <label class="row" style="gap:12px;align-items:flex-start;margin:4px 0 12px;cursor:pointer"><input type="checkbox" id="remind-tg" ${chipState.reminders !== false ? 'checked' : ''} style="width:22px;height:22px;flex:none;margin-top:2px;accent-color:#ff2fa6">
+          <span><b>Meal & water reminders</b><br><span class="small muted">A nudge at breakfast, lunch and dinner (and for water) only if you haven't logged it yet.</span></span></label>
         <button class="btn primary block" id="hc-sync">${ic('activity', 16)} Update my steps now</button>
         <button class="btn ghost block" id="chip-off">Turn off all-day counting</button>`
       : `${chipState.error ? `<p class="small" style="color:var(--danger)">Couldn't start counting: ${esc(chipState.error).slice(0, 140)}</p>` : ''}<p class="small" style="margin-top:0">Let SquadFit count your steps all day by itself, even when the app is closed. No Start button, no other app needed.</p>
