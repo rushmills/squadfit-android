@@ -26,6 +26,10 @@ public class StepWatchdog extends BroadcastReceiver {
             catch (Exception e) { StepStore.prefs(c).edit().putString("err", "Phone stopped counting in the background: " + e.getClass().getSimpleName()).apply(); }
         }
         final PendingResult pr = goAsync();
-        StepReader.readNow(c, 4000, pr::finish);
+        StepReader.readNow(c, 3000, () -> {
+            // then send today's steps to the squad (own thread; the alarm can finish meanwhile)
+            StepSync.syncSoon(c, false);
+            pr.finish();
+        });
     }
 }

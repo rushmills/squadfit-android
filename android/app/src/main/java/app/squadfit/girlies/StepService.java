@@ -57,6 +57,7 @@ public class StepService extends Service implements SensorEventListener {
     public void onSensorChanged(SensorEvent event) {
         StepStore.onCounter(this, (long) event.values[0]);
         ActivityWidget.updateAll(this, false);   // keep the home-screen widget live
+        StepSync.syncSoon(this, false);           // squad sees new steps about every 10 minutes while you walk
         long now = System.currentTimeMillis();
         long today = StepStore.todaySteps(this);
         if (today != shownSteps && now - lastNotif > 30000) {   // refresh the notification at most every 30s

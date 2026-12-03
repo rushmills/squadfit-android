@@ -4,7 +4,7 @@ import { ic, tile } from './icons.js';
 import { createStepCounter } from './steps.js';
 
 // ============ Version check: phones always get the newest app ============
-const APP_VERSION = '202612021309';
+const APP_VERSION = '202612031614';
 async function checkForUpdate() {
   try {
     const r = await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' });
@@ -213,12 +213,14 @@ const nativePlugin = (name) => {
   return pluginProxies[name] ||= new Proxy({}, { get: (_, m) => (m === 'then' || typeof m !== 'string') ? undefined : (o) => C.nativePromise(name, m, o || {}) });
 };
 let chipState = null;   // { available, permission, running, lifetime, today, days } or null (web / older app)
-async function chipStatus() {
+async function chipStatus(fresh) {
   const C = nativePlugin('StepChip'); if (!C) return (chipState = null);
+  // fresh: ask the chip for its count right now (newer app); falls back to the last saved count
+  if (fresh) { try { return (chipState = await C.refresh()); } catch { } }
   try { return (chipState = await C.status()); } catch { return (chipState = null); }   // app installed before the chip update
 }
 async function ensureChip() {
-  const st = await chipStatus();
+  const st = await chipStatus(true);
   if (!st?.available || st.running) return st;
   try { chipState = await nativePlugin('StepChip').start(); } catch { }
   try { if (chipOn()) await nativePlugin('StepChip').setGoal({ goal: ladderTarget(today()) }); } catch { }   // widget's step ring
@@ -700,9 +702,9 @@ async function afterDailyTick(t) {
 function openWorkoutPicker(p, data) {
   const mon = weekMonday(today()), mine = data.wos.filter(w => w.user_id === me.id);
   const last = mine.filter(w => isProg(w) && noteKey(w).startsWith('prog:' + p.key) && w.weight).sort((a, b) => (a.day < b.day ? 1 : -1))[0];
-  openSheet(`<h3>${esc(p.title)}</h3><p class="muted small" style="margin-top:0">Pick one video. It ticks itself off when it ends.</p>
-    <div class="vlist">${p.videos.map(v => `<button class="vrow" data-pick="${v.id}"><img src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" loading="lazy"><span class="grow"><b>${esc(v.title)}</b><small>${esc(v.by)} · ${v.min} min</small></span>${ic('play', 18)}</button>`).join('')}</div>`, (sh) => {
-    $$('[data-pick]', sh).forEach(b => b.onclick = () => openWorkoutVideo(p, b.dataset.pick, last, false));
+  openSheet(`<h3>${esc(p.title)}</h3><p class="muted small" style="margin-top:0">Pick one video. It ticks itself off when it ends. Desk day? The last two are seated.</p>
+    <div class="vlist">${p.videos.concat(SEATED.videos.slice(0, 2).map(v => ({ ...v, seated: 1 }))).map(v => `<button class="vrow" data-pick="${v.id}" ${v.seated ? 'data-seated="1"' : ''}><img src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" loading="lazy"><span class="grow"><b>${esc(v.title)}</b><small>${esc(v.by)} · ${v.min} min</small></span>${ic('play', 18)}</button>`).join('')}</div>`, (sh) => {
+    $$('[data-pick]', sh).forEach(b => b.onclick = () => openWorkoutVideo(b.dataset.seated ? SEATED : p, b.dataset.pick, last, false));
   });
 }
 
@@ -736,10 +738,13 @@ async function renderWorkouts() {
       return `<div class="vsec"><div class="row between"><h3>${esc(p.title)}${ok ? ' <span class="okay">' + ic('check', 12, { sw: 3 }) + '</span>' : ''}</h3><span class="muted small">${esc(p.sub.split(' · ')[0])}</span></div>
         ${p.weights ? `<div class="wchip">${ic('activity', 15)} ${last ? `Last time <b>${fmt1(last.weight)} lb</b>${ok ? '' : ` · try <b>${fmt1(sug)} lb</b> this week`}` : 'Log your weight after; next week we\'ll suggest a little heavier'}</div>` : ''}
         <div class="vids">${p.videos.map(v => card(v, p.key)).join('')}</div></div>`; }).join('')}
+    <div class="vsec"><div class="row between"><h3>${esc(SEATED.title)}</h3><span class="muted small">For desk days</span></div>
+      <div class="small muted" style="margin-top:4px">Sit most of the day? These count as a workout too.</div>
+      <div class="vids">${SEATED.videos.map(v => card(v, 'seated')).join('')}</div></div>
     <div class="vsec"><div class="row between"><h3>Challenge extras</h3><span class="muted small">Squats, core, skipping</span></div>
       <div class="vids">${EXTRAS.map(v => card(v)).join('')}</div></div>
   </div>`;
-  $$('[data-prog]').forEach(b => b.onclick = () => openWorkoutVideo(PROGRAM.find(p => p.key === b.dataset.prog), b.dataset.vid, lastProg(b.dataset.prog), doneWeek(b.dataset.prog)));
+  $$('[data-prog]').forEach(b => b.onclick = () => { const p = b.dataset.prog === 'seated' ? SEATED : PROGRAM.find(x => x.key === b.dataset.prog); openWorkoutVideo(p, b.dataset.vid, lastProg(p.key), doneWeek(p.key)); });
   $$('[data-x]').forEach(b => b.onclick = () => openVideoOnly(b.dataset.vid));
 }
 
@@ -1163,11 +1168,11 @@ function openLive(opts = {}) {
   const shown = () => L.useChip ? (L.baseSteps || 0) + (L.extraSteps || 0) + (L.chipSteps || 0)
     : Math.max(L.steps || 0, (L.baseSteps || 0) + (L.extraSteps || 0) + Math.round(L.paceSteps || 0));
   const CHIP_STILL_MS = 12000;   // no steps from the chip for this long = stopped (or in a car): clock pauses
-  const pollChip = async () => {
+  const pollChip = async (fresh) => {
     if (!L.useChip || L.chipBusy) return;
     L.chipBusy = true;
     try {
-      const st = await chipStatus();
+      const st = await chipStatus(fresh);
       if (st && typeof st.lifetime === 'number') {
         const d = st.lifetime - (L.chipLast ?? st.lifetime);
         if (L.running && d > 0 && d < 5000) {
@@ -1367,7 +1372,7 @@ function openLive(opts = {}) {
     let steps = null;
     if (L.useChip) {   // the chip kept counting while you were away: exactly the steps you took
       L.chipBusy = true;
-      try { const st = await chipStatus(); if (st && typeof st.lifetime === 'number') { steps = Math.max(0, st.lifetime - (L.chipLast ?? st.lifetime)); L.chipLast = st.lifetime; L.chipSteps = (L.chipSteps || 0) + steps; if (steps) L.lastChipAt = Date.now(); } } finally { L.chipBusy = false; }
+      try { const st = await chipStatus(true); if (st && typeof st.lifetime === 'number') { steps = Math.max(0, st.lifetime - (L.chipLast ?? st.lifetime)); L.chipLast = st.lifetime; L.chipSteps = (L.chipSteps || 0) + steps; if (steps) L.lastChipAt = Date.now(); } } finally { L.chipBusy = false; }
       if (steps != null) {
         const ms = Math.min(gap, steps / spm * 60000);
         L.elapsed += ms; update(); persist();
@@ -1377,6 +1382,18 @@ function openLive(opts = {}) {
       }
     }
     if (steps == null) steps = await phoneStepsBetween(a, b);
+    // Samsung Health sometimes hasn't sent its latest steps yet. If the number looks too low for the time away, ask.
+    const paceGuess = Math.round(gap / 60000 * (paceOf(L.pace).spm || 100));
+    if (steps != null && gap > 5 * 60000 && steps < paceGuess * 0.5) {
+      openSheet(`<h3>You were away ${mins} min</h3>
+        <p class="muted" style="margin-top:0">Samsung Health only shows ${fmtInt(steps)} steps for that time so far. Were you walking the whole time?</p>
+        <button class="btn primary block" id="gap-yes">Yes, count about ${fmtInt(paceGuess)} steps</button>
+        <button class="btn block" id="gap-no" style="margin-top:8px">No, keep ${fmtInt(steps)}</button>`, (sh) => {
+        $('#gap-yes', sh).onclick = () => { credit(gap, paceGuess); closeSheet(); status(`Added ${mins} min of walking.`); };
+        $('#gap-no', sh).onclick = () => { credit(Math.min(gap, steps / spm * 60000), steps); closeSheet(); status(`Kept ${fmtInt(steps)} steps.`); };
+      });
+      return;
+    }
     if (steps != null) {
       // The phone's own step chip: real steps only. Time counted = how long those steps take at your pace.
       const ms = Math.min(gap, steps / spm * 60000);
@@ -1499,6 +1516,7 @@ function openLive(opts = {}) {
     L.rec = [];
   };
   const pauseAndSave = async () => {
+    if (L.useChip && L.running) { L.lastChipPoll = 0; await pollChip(true); }   // count every step up to now before pausing
     pause(); await syncWalkFromPhone(); sendRecording(shown());
     try { if (await saveProgress()) { status(`Paused and saved: ${fmtInt(shown())} steps. Tap Resume to keep going.`); toast('Saved'); } }
     catch (e) { status('Paused. Couldn\'t save (no connection?). Tap Finish & save when you\'re back online.'); }
@@ -1752,6 +1770,15 @@ const STEP_CHALLENGES = [
 ];
 
 const isProg = (w) => w.category === 'Program';
+// For anyone who sits most of the day: chair workouts and desk stretches (count as a workout too)
+const SEATED = { key: 'seated', title: 'Seated & desk', sub: 'Chair · 10–20 min', weights: false, cal: 4, videos: [
+  { id: '827v-7ymS78', title: 'Chair Cardio With Weights (Seated)', by: 'Caroline Jordan', min: 20 },
+  { id: 'eB5SSpmkwFk', title: 'Seated Full Body Strength (Dumbbell)', by: 'Chair workout', min: 20 },
+  { id: 'jRqIibThtHo', title: 'Seated Full Body Chair Pilates', by: 'Chair pilates', min: 20 },
+  { id: 'SGsnssPHrxA', title: 'Chair Cardio for Beginners', by: 'Chair cardio', min: 20 },
+  { id: 'vRQdJQ3Xhzk', title: '10 Min Desk Exercises & Stretches', by: 'Jessica Valant PT', min: 10 },
+  { id: '9wdTHICztmQ', title: '10 Min Desk Posture Reset', by: 'Desk stretch', min: 10 },
+  { id: 'ClDXU_xwGKo', title: '10 Min Office Stretch Break', by: 'Desk stretch', min: 10 }] };
 const isChal = (w) => w.category === 'Challenge';
 const noteKey = (w) => String(w.notes || '');
 
@@ -1964,6 +1991,8 @@ function phoneStepsCard() {
     return `<div class="card"><h2>${tile('shoe', 'green')} All-day steps</h2>
       ${on ? `<div class="notice" style="margin-bottom:10px">✅ SquadFit is counting your steps all day with your phone's step chip, even when the app is closed or the screen is locked. Car rides don't count.</div>
         <div class="row between" style="margin-bottom:12px"><b>Today</b><b>${fmtInt(chipState.today || 0)} steps</b></div>
+        ${(() => { const ago = chipState.lastEvent ? Math.round((Date.now() - chipState.lastEvent) / 60000) : null;
+          return `<div class="check">${ic(chipState.running ? 'check' : 'x', 14, { sw: 3 })} Counting ${chipState.running ? 'on' : 'stopped'} · last step seen ${ago == null ? 'not yet' : ago < 1 ? 'just now' : ago < 60 ? ago + ' min ago' : Math.round(ago / 60) + ' h ago'}${chipState.batteryOk === false ? ' · ⚠️ battery saver may stop it' : ''}</div>`; })()}
         <p class="muted small" style="margin-top:0">You'll see a quiet "steps today" note in your notifications. That's what keeps it counting. It starts again by itself if your phone restarts.</p>
         ${chipState.batteryOk === false ? `<div class="notice" style="margin-bottom:10px">Samsung may put SquadFit to sleep and stop the counting. Tap below, then choose <b>Allow</b>.</div><button class="btn block" id="chip-battery">Keep SquadFit counting (battery)</button>` : ''}
         <label class="row" style="gap:12px;align-items:flex-start;margin:4px 0 12px;cursor:pointer"><input type="checkbox" id="remind-tg" ${chipState.reminders !== false ? 'checked' : ''} style="width:22px;height:22px;flex:none;margin-top:2px;accent-color:#ff2fa6">

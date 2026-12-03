@@ -54,7 +54,10 @@ public class StepChipPlugin extends Plugin {
         r.put("batteryOk", pm == null || pm.isIgnoringBatteryOptimizations(c.getPackageName()));
         r.put("svcStart", StepStore.prefs(c).getLong("svcStart", 0));
         r.put("lastEvent", StepStore.prefs(c).getLong("lastAt", 0));
-        r.put("native", 9);
+        r.put("native", 10);
+        r.put("syncLinked", StepSync.linked(c));
+        r.put("syncOkAt", StepStore.prefs(c).getLong("syncOkAt", 0));
+        r.put("syncErr", StepStore.prefs(c).getString("syncErr", ""));
         try { r.put("days", new JSObject(StepStore.daysJson(c))); } catch (Exception e) { r.put("days", new JSObject()); }
         try {
             JSObject m = new JSObject();
@@ -139,6 +142,22 @@ public class StepChipPlugin extends Plugin {
         Reminders.scheduleAll(getContext());
         call.resolve(state());
     }
+
+    /** Squad auto-updates: the phone logs in once (the PIN is used here and not kept) and then sends steps by itself. */
+    @PluginMethod
+    public void linkSync(PluginCall call) {
+        final String url = call.getString("url", ""), key = call.getString("key", ""), email = call.getString("email", ""), pw = call.getString("password", "");
+        final double stride = call.getDouble("stride", 30.2 / 63360), cal = call.getDouble("calPerMile", 80.0);
+        new Thread(() -> {
+            String err = StepSync.link(getContext(), url, key, email, pw, stride, cal);
+            if (err == null) StepSync.syncSoon(getContext(), true);
+            JSObject r = state(); if (err != null) r.put("syncError", err);
+            call.resolve(r);
+        }).start();
+    }
+
+    @PluginMethod
+    public void unlinkSync(PluginCall call) { StepSync.unlink(getContext()); call.resolve(state()); }
 
     @PluginMethod
     public void stop(PluginCall call) {

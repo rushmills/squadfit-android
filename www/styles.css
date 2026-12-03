@@ -427,3 +427,4 @@ nav.tabs .plus { width: 46px; height: 46px; }
 .confetti i { position: absolute; top: -12px; width: 9px; height: 14px; border-radius: 2px; animation: fall 2.4s ease-in forwards; }
 @keyframes fall { to { top: 105%; transform: translateX(40px) rotate(720deg); opacity: .8; } }
 .topbar #cal-back { margin-right: 6px; }
+.check { display: flex; align-items: center; gap: 6px; font-size: 12.5px; background: var(--card2); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; }
