@@ -46,6 +46,7 @@ public class StepService extends Service implements SensorEventListener {
         if (chip != null) {
             sensors.registerListener(this, chip, SensorManager.SENSOR_DELAY_NORMAL, 1_000_000);
             StepStore.prefs(this).edit().remove("err").putLong("svcStart", System.currentTimeMillis()).apply();
+            try { sensors.flush(this); } catch (Exception ignored) { }   // catch up on steps taken while we were stopped
         } else { StepStore.prefs(this).edit().putString("err", "No step chip on this phone").apply(); stopSelf(); }
     }
 

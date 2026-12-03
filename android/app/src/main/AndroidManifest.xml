@@ -46,6 +46,7 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_activity_info" />
         </receiver>
         <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <receiver android:name=".StepWatchdog" android:exported="false" />
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

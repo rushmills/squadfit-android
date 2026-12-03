@@ -4,7 +4,7 @@ import { ic, tile } from './icons.js';
 import { createStepCounter } from './steps.js';
 
 // ============ Version check: phones always get the newest app ============
-const APP_VERSION = '202612021233';
+const APP_VERSION = '202612021309';
 async function checkForUpdate() {
   try {
     const r = await fetch('version.txt?t=' + Date.now(), { cache: 'no-store' });
@@ -231,14 +231,22 @@ async function ensureChip() {
   return chipState;
 }
 // Tell the phone how many meals / glasses of water are logged today, so reminders only nudge when needed
+// Reminder times and words live here, so they can change without a new app install
+const REMINDER_SLOTS = [
+  { h: 10, m: 0, kind: 'meals', need: 1, title: 'What did you have for breakfast? 🍳', text: 'Tap to add it. A quick pick takes 2 seconds.' },
+  { h: 13, m: 0, kind: 'meals', need: 2, title: 'What did you have for lunch? 🍛', text: 'Tap to add it to your food diary.' },
+  { h: 16, m: 0, kind: 'challenge', need: 1, title: 'Today\'s challenge is waiting 💪', text: 'Just 10 minutes. Keep your streak going!' },
+  { h: 19, m: 0, kind: 'meals', need: 3, title: 'What did you have for dinner? 🍽️', text: 'Tap to add it before you forget.' }
+];
 async function reportCounts() {
   const C = nativePlugin('StepChip'); if (!C || !me) return;
   try {
     const t = today();
-    const [meals, water] = await Promise.all([api.list('meals', { userId: me.id, from: t, to: t }), api.listWater({ from: t, to: t })]);
-    await C.setReminders({ meals: meals.length, water: water.find(w => w.user_id === me.id)?.glasses || 0 });
+    const [meals, water, wos] = await Promise.all([api.list('meals', { userId: me.id, from: t, to: t }), api.listWater({ from: t, to: t }), api.list('workouts', { userId: me.id, from: t, to: t })]);
+    await C.setReminders({ meals: meals.length, water: water.find(w => w.user_id === me.id)?.glasses || 0, challenge: wos.some(w => w.category === 'Challenge' && String(w.notes || '').startsWith('dc:')) ? 1 : 0, slots: REMINDER_SLOTS });
   } catch { }
 }
+document.addEventListener('click', (e) => { if (e.target.closest?.('#cal-back')) { state.tab = 'today'; render(); } });
 const chipOn = () => !!(chipState?.available && chipState.permission && chipState.running);
 
 let lastHealthSync = 0;
@@ -425,15 +433,15 @@ function renderSquadCode(msg) {
 }
 
 // ============ Shell ============
-const ICONS = { today: ic('home', 24), plan: ic('trophy', 24), calendar: ic('calendar', 24), track: ic('plus', 26, { sw: 2.5 }), food: ic('utensils', 24), me: ic('user', 24) };
+const ICONS = { today: ic('home', 24), daily: ic('check', 24), workouts: ic('dumbbell', 24), calendar: ic('calendar', 24), track: ic('plus', 26, { sw: 2.5 }), food: ic('utensils', 24), me: ic('user', 24) };
 function render() {
-  const tabs = [['today', 'Today'], ['plan', 'Plan'], ['track', ''], ['calendar', 'Calendar'], ['food', 'Food'], ['me', 'Me']];
+  const tabs = [['today', 'Today'], ['daily', 'Daily'], ['track', ''], ['workouts', 'Workouts'], ['food', 'Food'], ['me', 'Me']];
   $('#app').innerHTML = `<div id="main"></div>
   <nav class="tabs">${tabs.map(([k, l]) => k === 'track'
     ? `<button data-tab="track" class="${state.tab === k ? 'on' : ''}" aria-label="Log"><div class="plus">${ICONS.track}</div></button>`
     : `<button data-tab="${k}" class="${state.tab === k ? 'on' : ''}">${ICONS[k]}${l}</button>`).join('')}</nav>`;
   $$('nav.tabs button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
-  ({ today: renderToday, plan: renderPlan, calendar: renderCalendar, track: renderTrack, food: renderFood, me: renderMe })[state.tab]();
+  ({ today: renderToday, daily: renderDaily, workouts: renderWorkouts, calendar: renderCalendar, track: renderTrack, food: renderFood, me: renderMe })[state.tab]();
 }
 const demoBanner = () => '';
 // Private progress: someone else's private walks, food, workouts etc. are never shown (the database won't send them)
@@ -504,151 +512,235 @@ const rankBadge = (i) => `<span class="rank r${i + 1}">${i + 1}</span>`;
 
 async function renderToday() {
   const main = $('#main');
-  const t = today(), weekStart = addDays(t, -6);
+  const t = today();
   const data = await loadRange(addDays(t, -60), t);
   const water = await api.listWater({ from: t, to: t });
   const mine = dayTotals(me.id, t, data);
   const myWater = water.find(w => w.user_id === me.id)?.glasses || 0;
   const weekSteps = (id) => Array.from({ length: 7 }, (_, i) => dayTotals(id, addDays(t, -i), data).steps).reduce((a, b) => a + b, 0);
-  // Private members: we only get their position from the database, never their numbers
   const pr = profiles.some(hiddenFor) ? (await api.privateRanks?.(t) || []).filter(r => !mySquads || r.squad_id === state.squad) : [];
   const prOf = (id) => pr.find(r => r.user_id === id);
   const ranked = profiles.filter(p => !hiddenFor(p)).sort((a, b) => weekSteps(b.id) - weekSteps(a.id));
-  profiles.filter(hiddenFor).map(p => [p, prOf(p.id)?.week_rank || profiles.length]).sort((a, b) => a[1] - b[1])
-    .forEach(([p, r]) => ranked.splice(Math.min(r - 1, ranked.length), 0, p));
+  profiles.filter(hiddenFor).map(p => [p, prOf(p.id)?.week_rank || profiles.length]).sort((a, b) => a[1] - b[1]).forEach(([p, r]) => ranked.splice(Math.min(r - 1, ranked.length), 0, p));
+  const todaySorted = [...profiles].sort((a, b) => (hiddenFor(b) ? -1 : dayTotals(b.id, t, data).steps) - (hiddenFor(a) ? -1 : dayTotals(a.id, t, data).steps));
+  const topToday = todaySorted.find(p => !hiddenFor(p) && dayTotals(p.id, t, data).steps > 0);
+  const maxToday = Math.max(1, ...profiles.filter(p => !hiddenFor(p)).map(p => dayTotals(p.id, t, data).steps));
   const hour = new Date().getHours();
-  const goal = ladderTarget(t), pct = Math.min(1, mine.steps / goal), C = 2 * Math.PI * 52;   // this week's step ladder target
-  const myStreak = streak(me.id, data.acts, data.wos);
-  const range = state.range || 7;
-
-  // Activity trend (steps per day)
-  const days = Array.from({ length: range }, (_, i) => addDays(t, i - (range - 1)));
-  const totals = days.map(d => dayTotals(me.id, d, data));
-  const steps = totals.map(x => x.steps);
-  const W = 320, H = 130, top = 26, bot = 104;
-  const max = Math.max(goal * 0.5, ...steps);
-  const pts = steps.map((v, i) => [12 + i * ((W - 24) / Math.max(1, range - 1)), bot - (v / max) * (bot - top)]);
-  const peak = steps.indexOf(Math.max(...steps));
-  const pk = pts[peak];
-  const labelEvery = range === 7 ? 1 : 5;
-  const xLabels = days.map((d, i) => (i % labelEvery === 0 || i === range - 1) && (range === 7 || i % labelEvery === 0)
-    ? `<text x="${pts[i][0]}" y="124" text-anchor="middle" font-size="10" fill="#b9a6d6">${range === 7 ? new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short' }) : new Date(d + 'T12:00:00').getDate()}</text>` : '').join('');
-  const area = smoothPath(pts) + ` L${pts[pts.length - 1][0]},${bot} L${pts[0][0]},${bot} Z`;
-  const periodCal = totals.reduce((s, x) => s + x.cal, 0);
-  const periodWos = totals.reduce((s, x) => s + x.workouts, 0);
-
-  // Today's focus
-  const yWos = data.wos.filter(w => w.user_id === me.id && w.day === addDays(t, -1));
-  const focus = mine.workouts ? { title: 'Workout done', sub: `${mine.workouts} logged today. Keep it going!`, tag: 'Completed', icon: 'check', act: null }
-    : yWos.length ? { title: 'Same as yesterday?', sub: yWos.map(w => w.exercise).slice(0, 2).join(' + ') + (yWos.length > 2 ? ` +${yWos.length - 2}` : ''), tag: 'Copy workout', icon: 'copy', act: 'copy' }
-    : { title: 'Move your body', sub: 'Pick a workout video in your Plan', tag: 'Start now', icon: 'dumbbell', act: 'log' };
-
-  // Achievements
-  const best = Math.max(0, ...Array.from({ length: 30 }, (_, i) => dayTotals(me.id, addDays(t, -i), data).steps));
-  const wos30 = data.wos.filter(w => w.user_id === me.id && w.day >= addDays(t, -29)).length;
-  const ach = [
-    { icon: 'crown', title: 'Consistency Queen', sub: 'Work out 5 days in a row', done: myStreak >= 5, prog: `${Math.min(myStreak, 5)}/5` },
-    { icon: 'shoe', title: 'Steps Goal', sub: `${fmtInt(goal)} steps in a day`, done: best >= goal, prog: `${fmtInt(best)}` },
-    { icon: 'droplet', title: 'Hydrated', sub: '8 glasses of water today', done: myWater >= 8, prog: `${myWater}/8` },
-    { icon: 'dumbbell', title: 'Gym Baddie', sub: '12 workouts in 30 days', done: wos30 >= 12, prog: `${Math.min(wos30, 12)}/12` },
-    { icon: 'trophy', title: 'Squad Leader', sub: 'Most steps this week', done: ranked[0]?.id === me.id && weekSteps(me.id) > 0, prog: '' }
-  ];
+  const goal = ladderTarget(t), pct = Math.min(1, mine.steps / goal), C = 2 * Math.PI * 52;
+  const daily = dailyItems(t, data), left = daily.filter(x => !x.done);
 
   main.innerHTML = `<div class="screen">
     ${demoBanner()}
-    <div class="row between" style="margin-bottom:12px"><div class="wordmark">Squad<span>Fit</span></div>${avatar(me, 'sm')}</div>
+    <div class="row between" style="margin-bottom:10px"><div class="wordmark">Squad<span>Fit</span></div>
+      <button class="btn sm ghost" id="go-cal">${ic('calendar', 16)} Calendar</button></div>
     ${squadSwitch()}
-    <div class="hero" style="${picFor(me) ? `background-image:url('${esc(picFor(me).src)}')` : 'background:linear-gradient(135deg,#5b2bb5,#c42f8a)'}">
-      <div class="hero-txt"><div><div class="sub" style="color:#e9ddff">${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</div>
-        <h1>${hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'}, ${esc(me.display_name)}</h1></div>
-</div>
+    <div class="row" style="gap:12px;margin:4px 0 14px">${avatar(me)}<div><div class="muted small">${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</div>
+      <h1 style="margin:0;font-size:24px">${hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'}, ${esc(me.display_name)}</h1></div></div>
+
+    <div class="card deep sumcard">
+      <div class="ring big"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="11"/>
+        <circle cx="60" cy="60" r="52" fill="none" stroke="#ff2fa6" stroke-width="11" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}" transform="rotate(-90 60 60)"/></svg>
+        <div class="mid"><b>${fmtInt(mine.steps)}</b><span>of ${fmtInt(goal)}</span></div></div>
+      <ul class="sumlist">
+        <li><b>${fmtInt(mine.cal)}</b><small>calories</small></li>
+        <li><b>${mine.mins >= 60 ? Math.floor(mine.mins / 60) + 'h ' + Math.round(mine.mins % 60) + 'm' : fmtInt(mine.mins) + ' min'}</b><small>active</small></li>
+        <li><b>${myWater} 💧</b><small>glasses</small></li>
+      </ul>
     </div>
 
-    <div class="card deep">
-      <div class="row between" style="margin-bottom:14px"><span class="eyebrow">Daily summary</span>${myStreak > 1 ? `<span class="pill">${ic('flame', 13)} ${myStreak} day streak</span>` : ''}</div>
-      <div class="summary">
-        <div class="ring"><svg viewBox="0 0 120 120"><defs><linearGradient id="gr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a855f7"/><stop offset="1" stop-color="#ff2fa6"/></linearGradient></defs>
-          <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="11"/>
-          <circle cx="60" cy="60" r="52" fill="none" stroke="url(#gr)" stroke-width="11" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}"/></svg>
-          <div class="mid"><b>${Math.round(pct * 100)}<small>%</small></b><span>step goal</span></div></div>
-        <ul>
-          <li>${ic('shoe', 18)}<div><b>${fmtInt(mine.steps)}</b><small>Steps</small></div></li>
-          <li>${ic('flame', 18)}<div><b>${fmtInt(mine.cal)}</b><small>Active cal</small></div></li>
-          <li>${ic('timer', 18)}<div><b>${mine.mins >= 60 ? Math.floor(mine.mins / 60) + 'h ' + Math.round(mine.mins % 60) + 'm' : fmtInt(mine.mins) + 'm'}</b><small>Active time</small></div></li>
-        </ul>
-      </div>
-    </div>
+    <button class="dailylink ${left.length ? '' : 'done'}" id="go-daily">
+      ${tile(left.length ? 'check' : 'trophy', 'purple', 22)}
+      <span class="grow"><b>${left.length ? `Today's challenge · ${daily.length - left.length} of ${daily.length}` : 'Today\'s challenge done! 🎉'}</b>
+        <small>${left.length ? 'Next up: ' + esc(left[0].short) : 'Come back tomorrow to keep your streak'}</small></span>
+      ${ic('chevR', 18)}
+    </button>
 
-    <div class="section-title">Today's focus</div>
-    <div class="card focus" id="focus">
-      <div class="grow"><b>${esc(focus.title)}</b><div class="muted small">${esc(focus.sub)}</div><span class="pill soft">${ic(focus.icon, 13)} ${focus.tag}</span></div>
-      <div class="focus-art">${ic(focus.icon === 'check' ? 'trophy' : 'dumbbell', 46, { sw: 1.6 })}</div>
-    </div>
-
-    <div class="section-title">Quick actions</div>
     <div class="quick">
       <button id="q-meal">${tile('utensils', 'gold', 20)}<span>Log meal</span></button>
-      <button id="q-workout">${tile('dumbbell', 'pink', 20)}<span>Workout</span></button>
-      <button id="q-live">${tile('shoe', 'purple', 20)}<span>Walk/Run</span></button>
+      <button id="q-workout">${tile('dumbbell', 'purple', 20)}<span>Workouts</span></button>
+      <button id="q-live">${tile('shoe', 'pink', 20)}<span>Steps</span></button>
       <button id="q-water">${tile('droplet', 'blue', 20)}<span>Water <em>${myWater}</em></span></button>
     </div>
 
-    <div class="row between" style="margin:22px 4px 10px"><div class="section-title" style="margin:0">Your progress</div>
-      <div class="seg mini" id="range">${[7, 30].map(r => `<button data-r="${r}" class="${range === r ? 'on' : ''}">${r}D</button>`).join('')}</div></div>
-    <div class="card deep">
-      <div class="eyebrow" style="margin-bottom:6px">Activity trend · steps</div>
-      <svg class="trend" viewBox="0 0 ${W} ${H}">
-        <defs><linearGradient id="ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff2fa6" stop-opacity=".35"/><stop offset="1" stop-color="#ff2fa6" stop-opacity="0"/></linearGradient>
-          <linearGradient id="gl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a855f7"/><stop offset="1" stop-color="#ff2fa6"/></linearGradient></defs>
-        ${[top, (top + bot) / 2, bot].map(y => `<line x1="8" x2="${W - 8}" y1="${y}" y2="${y}" stroke="rgba(255,255,255,.07)"/>`).join('')}
-        <path d="${area}" fill="url(#ga)"/>
-        <path d="${smoothPath(pts)}" fill="none" stroke="url(#gl)" stroke-width="3" stroke-linecap="round"/>
-        ${steps[peak] ? `<line x1="${pk[0]}" x2="${pk[0]}" y1="${pk[1]}" y2="${bot}" stroke="rgba(255,255,255,.25)" stroke-dasharray="3 3"/>
-        <circle cx="${pk[0]}" cy="${pk[1]}" r="5" fill="#fff" stroke="#ff2fa6" stroke-width="3"/>
-        <g transform="translate(${Math.min(Math.max(pk[0], 34), W - 34)},${Math.max(pk[1] - 18, 10)})"><rect x="-30" y="-11" width="60" height="20" rx="10" fill="#ff2fa6"/><text y="3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">${fmtInt(steps[peak])}</text></g>` : ''}
-        ${xLabels}
-      </svg>
-    </div>
-    <div class="duo">
-      <div class="card mini-stat"><div class="muted small">Calories burned</div><b>${fmtInt(periodCal)} <small>kcal</small></b>${sparkline(totals.map(x => x.cal), '#ff2fa6')}</div>
-      <div class="card mini-stat"><div class="muted small">Workouts</div><b>${periodWos} <small>${range === 7 ? 'this week' : 'in 30 days'}</small></b>${sparkline(totals.map(x => x.workouts), '#b388ff')}</div>
-    </div>
-
-    <div class="section-title">Achievements</div>
+    <div class="section-title">Squad today</div>
     <div class="card">
-      ${ach.map(a => `<div class="ach ${a.done ? 'done' : ''}">${tile(a.icon, a.done ? 'gold' : 'mute', 18)}<div class="grow"><b>${a.title}</b><div class="muted small">${a.sub}</div></div>
-        ${a.done ? `<span class="okay">${ic('check', 14, { sw: 3 })}</span>` : `<span class="muted small">${a.prog}</span>`}</div>`).join('')}
+      ${todaySorted.map(p => { if (hiddenFor(p)) { const r = prOf(p.id); const lead = r?.today_rank === 1 && r.moved_today;
+          return `<div class="person sq" data-u="${p.id}">${avatar(p)}<div class="grow"><div class="row between"><span class="name">${esc(p.display_name)} ${lead ? '👑' : ''}</span><span class="small muted">🔒 Private</span></div></div></div>`; }
+        const d = dayTotals(p.id, t, data); const s = streak(p.id, data.acts, data.wos);
+        return `<div class="person sq" data-u="${p.id}">${avatar(p)}<div class="grow">
+          <div class="row between"><span class="name">${esc(p.display_name)}${isMe(p.id) ? ' <span class="muted small">(you)</span>' : ''} ${topToday?.id === p.id ? '👑' : ''}${s > 1 ? ` <span class="pill">${ic('flame', 11)} ${s}</span>` : ''}</span><b>${fmtInt(d.steps)}</b></div>
+          <div class="bar"><i style="width:${Math.round(d.steps / maxToday * 100)}%"></i></div></div></div>`; }).join('')}
+      <div class="muted small center" style="margin-top:6px">Tap a friend to see her calendar</div>
     </div>
 
-    <div class="section-title">The squad today</div>
-    <div class="card">
-      ${profiles.map(p => { if (hiddenFor(p)) { const r = prOf(p.id); const lead = r?.today_rank === 1 && r.moved_today;
-          return `<div class="person" data-u="${p.id}">${avatar(p)}<div class="grow">
-          <div class="row between"><div class="name">${esc(p.display_name)}</div>${lead ? `<span class="pill">👑 Leading today</span>` : ''}</div>
-          <div class="pmeta"><span>🔒 Progress is private</span></div></div></div>`; }
-        const d = dayTotals(p.id, t, data); const s = streak(p.id, data.acts, data.wos); const g = goals[p.id];
-        return `<div class="person" data-u="${p.id}">${avatar(p)}<div class="grow">
-          <div class="row between"><div class="name">${esc(p.display_name)}${isMe(p.id) ? ' <span class="muted small">(you)</span>' : ''}</div>${s > 1 ? `<span class="pill">${ic('flame', 12)} ${s}</span>` : ''}</div>
-          <div class="pmeta"><span>${ic('shoe', 13)}${fmtInt(d.steps)}</span><span>${ic('pin', 13)}${fmt1(d.miles)} mi</span><span>${ic('dumbbell', 13)}${d.workouts}</span><span>${ic('flame', 13)}${fmtInt(d.cal)}</span></div>
-          ${g != null ? `<div class="row" style="gap:8px;margin-top:6px"><div class="bar grow" style="margin:0"><i style="width:${g}%"></i></div><span class="small muted">${g}% to goal</span></div>` : ''}
-        </div>${ic('chevR', 18)}</div>`; }).join('')}
-    </div>
-
-    <div class="section-title">Steps leaderboard · this week</div>
+    <div class="section-title">This week's steps</div>
     <div class="card">
       ${ranked.map((p, i) => `<div class="lb">${rankBadge(i)}${avatar(p, 'sm')}<div class="grow">${esc(p.display_name)}</div>${hiddenFor(p) ? `<span class="small muted">${i === 0 && prOf(p.id)?.moved_week ? '👑 Leading · ' : ''}🔒 Private</span>` : `<b>${fmtInt(weekSteps(p.id))}</b>`}</div>`).join('')}
     </div>
   </div>`;
+  $('#go-cal').onclick = () => { state.viewUser = me.id; state.tab = 'calendar'; render(); };
+  $('#go-daily').onclick = () => { state.tab = 'daily'; render(); };
   $('#q-live').onclick = () => { state.tab = 'track'; state.trackMode = 'move'; render(); };
-  $('#q-workout').onclick = () => { state.tab = 'track'; state.trackMode = 'workout'; render(); };
+  $('#q-workout').onclick = () => { state.tab = 'workouts'; render(); };
   $('#q-meal').onclick = () => { state.viewUser = me.id; state.foodDay = t; state.tab = 'food'; render(); openMealSheet(t); };
   $('#q-water').onclick = async () => { await api.setWater(t, myWater + 1); reportCounts(); toast(`${myWater + 1} glass${myWater ? 'es' : ''} of water today`); renderToday(); };
-  $('#focus').onclick = async () => {
-    if (focus.act === 'copy') { await copyWorkouts(yWos); }
-    else if (focus.act === 'log') { state.tab = 'plan'; render(); }
-  };
-  $$('#range button').forEach(b => b.onclick = () => { state.range = +b.dataset.r; renderToday(); });
   $$('.person[data-u]').forEach(el => el.onclick = () => { state.viewUser = el.dataset.u; state.tab = 'calendar'; render(); });
+}
+
+// ============ DAILY: today's checklist (steps + challenge of the day + workout on Tue–Thu) ============
+// Squats and core take turns each day; the move and video change as the weeks go on
+const SQUAT_MOVES = [['basic squats', '1kaL8EdaUdE'], ['sumo squats', 'zKYeQnN31u4'], ['pulse squats', '64Y98mkzAWk'], ['jump squats', '1kaL8EdaUdE']];
+const CORE_MOVES = [['Beginner abs', '1f8yoFFdkcY', 'Pamela Reif'], ['Plank variations', 'Ew3X6_xoJQ8', '10 plank moves'], ['Lower abs', '54x6yjnzLms', 'Pamela Reif'], ['Deep core', 'T02SY6MT2gk', 'Chloe Ting']];
+const WORKOUT_DAY = { 2: 'strength', 3: 'cardio', 4: 'lower' };   // Tue, Wed, Thu
+const isDc = (w) => w.category === 'Challenge' && noteKey(w).startsWith('dc:');
+function challengeFor(n) {   // n = 1, 2, 3… (one per day you do it)
+  const round = Math.floor((n - 1) / 30) + 1, d = ((n - 1) % 30) + 1, kind = d % 2 ? 'squat' : 'core', k = Math.ceil(d / 2), phase = Math.min(3, Math.floor((k - 1) / 4));
+  if (kind === 'squat') { const [move, vid] = SQUAT_MOVES[phase], reps = 20 + 5 * (k - 1) + 10 * (round - 1);
+    return { n, d, round, kind, vid, title: `${reps} ${move}`, short: `${reps} ${move}`, sub: `Squat day ${k} of 15 · or follow the 10-min video`, reps }; }
+  const [move, vid, by] = CORE_MOVES[phase], secs = 20 + 5 * (k - 1) + 10 * (round - 1);
+  return { n, d, round, kind, vid, title: `Core: ${move} (10 min)`, short: `${move} core video`, sub: `Core day ${k} of 15 · then hold a ${secs}-sec plank`, secs, by };
+}
+function dailyItems(day, data, uid = me.id) {
+  const wos = data.wos.filter(w => w.user_id === uid);
+  const dcRows = wos.filter(isDc), doneToday = dcRows.find(w => w.day === day);
+  const ch = challengeFor(doneToday ? +noteKey(doneToday).split(':')[1] || dcRows.length : dcRows.filter(w => w.day < day).length + 1);
+  const steps = dayTotals(uid, day, data).steps, target = ladderTarget(day);
+  const items = [
+    { key: 'steps', done: steps >= target, title: `Walk ${fmtInt(target)} steps`, short: `${fmtInt(Math.max(0, target - steps))} more steps`, sub: `${fmtInt(steps)} / ${fmtInt(target)} · counts by itself`, pct: Math.min(1, steps / target), color: 'pink', icon: 'shoe' },
+    { key: 'challenge', done: !!doneToday, title: ch.title, short: ch.short, sub: ch.sub, ch, color: 'gold', icon: 'zap' }
+  ];
+  const wk = WORKOUT_DAY[new Date(day + 'T12:00:00').getDay()];
+  if (wk) { const p = PROGRAM.find(x => x.key === wk); const done = wos.some(w => isProg(w) && w.day === day);
+    items.push({ key: 'workout', done, title: `Workout: ${p.title}`, short: `${p.title} workout`, sub: done ? 'Done · great work!' : `Workout day · ${p.sub}`, prog: p, color: 'purple', icon: 'dumbbell' }); }
+  return items;
+}
+function dailyStreak(t, data) {
+  const ok = (d) => dailyItems(d, data).every(x => x.done);
+  let s = ok(t) ? 1 : 0;
+  for (let i = 1; i < 60; i++) { if (ok(addDays(t, -i))) s++; else break; }
+  return s;
+}
+const FEATURED = ['star', 'diamond', 'princess', 'blossom', 'golden', 'limitless', 'butterfly', 'fearless', 'sparkle', 'rhythm'];
+function confetti() {
+  const box = document.createElement('div'); box.className = 'confetti';
+  box.innerHTML = Array.from({ length: 44 }, (_, i) => `<i style="left:${Math.random() * 100}%;background:${['#ff2fa6', '#a855f7', '#ffd76a', '#4ade80', '#60a5fa'][i % 5]};animation-delay:${Math.random() * 0.4}s;transform:rotate(${Math.random() * 360}deg)"></i>`).join('');
+  document.body.append(box); setTimeout(() => box.remove(), 2800);
+}
+
+async function renderDaily() {
+  const main = $('#main'), t = today();
+  const data = await loadRange(addDays(t, -60), t);
+  const items = dailyItems(t, data), done = items.filter(x => x.done).length, all = done === items.length;
+  const streakN = dailyStreak(t, data);
+  const feat = STEP_CHALLENGES.find(c => c.key === FEATURED[weekIndex(t) % FEATURED.length]);
+  const fs = stepChallengeStatus(feat, me.id, t, data);
+  const squadFeat = profiles.filter(p => !hiddenFor(p)).map(p => ({ p, s: stepChallengeStatus(feat, p.id, t, data) }));
+  const leader = [...squadFeat].sort((a, b) => b.s.pct - a.s.pct)[0];
+  const badges = STEP_CHALLENGES.filter(c => c.key !== 'sister' && stepChallengeStatus(c, me.id, t, data).done);
+  const dcCount = data.wos.filter(w => w.user_id === me.id && isDc(w)).length;
+  if (streakN >= 7) badges.unshift({ emoji: '🔥', title: `${streakN}-day streak` });
+  if (dcCount >= 30) badges.unshift({ emoji: '🏆', title: '30-day challenge' });
+  const deg = Math.round(done / items.length * 360);
+
+  main.innerHTML = `<div class="screen">
+    ${demoBanner()}
+    <div class="row between" style="align-items:flex-end;margin-bottom:14px">
+      <div><div class="muted small">${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</div><h1 style="margin:2px 0 0;font-size:25px">Today's challenge</h1></div>
+      <span class="streak">${ic('flame', 15)} ${streakN ? streakN + '-day streak' : 'Start a streak'}</span></div>
+
+    <div class="card progcard"><div class="pring" style="background:conic-gradient(#ff2fa6 0deg ${deg}deg, #3a2658 ${deg}deg 360deg)"><span>${done}/${items.length}</span></div>
+      <div><b>${all ? 'All done today! 🎉' : `${items.length - done} left for today`}</b><div class="muted small">${all ? 'Your streak is safe. See you tomorrow!' : 'Tick them all to keep your streak going.'}</div></div></div>
+
+    <div class="tasks">${items.map(x => `<div class="task ${x.done ? 'done' : ''} c-${x.color}">
+      <span class="ticon">${ic(x.done ? 'check' : x.icon, 22, x.done ? { sw: 3 } : {})}</span>
+      <div class="grow"><b>${esc(x.title)}</b>${x.pct != null && !x.done ? `<div class="bar"><i style="width:${Math.round(x.pct * 100)}%"></i></div>` : ''}<small>${esc(x.sub)}</small></div>
+      ${x.done ? '' : x.key === 'challenge' ? `<div class="tbtns"><button class="btn sm ghost" data-dvid="${x.ch.vid}" aria-label="Watch the video">${ic('play', 14)}</button><button class="btn sm primary" id="dc-done">Done</button></div>`
+        : x.key === 'workout' ? `<button class="btn sm purple" id="dw-go">${ic('play', 14)} Watch</button>` : ''}
+    </div>`).join('')}</div>
+
+    <div class="section-title">This week's big challenge</div>
+    <div class="card bigch">
+      <div class="row" style="gap:12px"><span class="emo">${feat.emoji}</span><div><b>${esc(feat.title)}</b><div class="small">${esc(feat.goal)} · whole squad</div></div></div>
+      ${fs.done ? '<div class="small" style="margin-top:10px"><b>You did it! 🏅 It\'s now one of your badges.</b></div>' : `<div class="bar gold"><i style="width:${Math.round(fs.pct * 100)}%"></i></div><div class="small">${esc(fs.txt)}</div>`}
+      ${leader && leader.s.pct > 0 ? `<div class="row" style="gap:8px;margin-top:8px">${avatar(leader.p, 'sm')}<span class="small">${isMe(leader.p.id) ? 'You\'re' : esc(leader.p.display_name) + ' is'} leading${squadFeat.filter(x => x.s.done).length ? ` · ${squadFeat.filter(x => x.s.done).length} done` : ''}</span></div>` : ''}
+      ${feat.key === 'rhythm' && !fs.done ? `<button class="btn sm" data-sc="rhythm" style="margin-top:10px">💃 I did it</button>` : ''}
+      ${feat.key === 'sparkle' && !fs.done ? `<button class="btn sm" data-sc="sparkle" style="margin-top:10px">🌟 Scenic walk today</button>` : ''}
+      <div class="muted small" style="margin-top:8px">A new one every Monday.</div>
+    </div>
+
+    <div class="section-title">Your badges</div>
+    ${badges.length ? `<div class="badges">${badges.map(b => `<div class="badge"><span>${b.emoji}</span><small>${esc(b.title)}</small></div>`).join('')}</div>`
+      : '<div class="card muted small">Finish a big challenge or a 7-day streak to earn your first badge 🏅</div>'}
+  </div>`;
+
+  const ch = items.find(x => x.key === 'challenge')?.ch;
+  $$('[data-dvid]').forEach(b => b.onclick = () => openVideoOnly(b.dataset.dvid));
+  $('#dc-done') && ($('#dc-done').onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      await api.insert('workouts', { day: t, category: 'Challenge', exercise: ch.kind === 'squat' ? 'Squat challenge' : 'Core challenge', reps: ch.reps || null, duration_min: 10, notes: `dc:${ch.n}:${ch.kind}` });
+      reportCounts(); afterDailyTick(t);
+    } catch (ex) { toast(ex.message); e.target.disabled = false; }
+  });
+  $('#dw-go') && ($('#dw-go').onclick = () => openWorkoutPicker(items.find(x => x.key === 'workout').prog, data));
+  $$('[data-sc]').forEach(b => b.onclick = async () => {
+    const c = STEP_CHALLENGES.find(x => x.key === b.dataset.sc); b.disabled = true;
+    try { await api.insert('workouts', { day: t, category: 'Challenge', exercise: c.title, notes: 'sc:' + c.key }); toast(c.key === 'rhythm' ? 'Rhythm & Steps done! 💃' : 'Scenic walk noted 🌟'); renderDaily(); }
+    catch (e) { toast(e.message); b.disabled = false; }
+  });
+}
+// After ticking something on the Daily list: celebrate if that finished the day
+async function afterDailyTick(t) {
+  const data = await loadRange(addDays(t, -60), t);
+  const its = dailyItems(t, data);
+  if (its.every(x => x.done)) { confetti(); toast('All done today! 🎉 Streak saved'); }
+  else toast('Nice! ' + its.filter(x => !x.done).length + ' left for today 💪');
+  if (state.tab === 'daily') renderDaily(); else if (state.tab === 'workouts') renderWorkouts();
+}
+function openWorkoutPicker(p, data) {
+  const mon = weekMonday(today()), mine = data.wos.filter(w => w.user_id === me.id);
+  const last = mine.filter(w => isProg(w) && noteKey(w).startsWith('prog:' + p.key) && w.weight).sort((a, b) => (a.day < b.day ? 1 : -1))[0];
+  openSheet(`<h3>${esc(p.title)}</h3><p class="muted small" style="margin-top:0">Pick one video. It ticks itself off when it ends.</p>
+    <div class="vlist">${p.videos.map(v => `<button class="vrow" data-pick="${v.id}"><img src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" loading="lazy"><span class="grow"><b>${esc(v.title)}</b><small>${esc(v.by)} · ${v.min} min</small></span>${ic('play', 18)}</button>`).join('')}</div>`, (sh) => {
+    $$('[data-pick]', sh).forEach(b => b.onclick = () => openWorkoutVideo(p, b.dataset.pick, last, false));
+  });
+}
+
+// ============ WORKOUTS: video library + this week's 3 workouts (Tue–Thu) ============
+const EXTRAS = [
+  { id: '1kaL8EdaUdE', title: '10 Minute Squat Challenge', by: '10 squat moves', min: 10 },
+  { id: 'zKYeQnN31u4', title: '10 Minute Squat Workout', by: '10 squat moves', min: 10 },
+  { id: '1f8yoFFdkcY', title: '10 Min Beginner Abs', by: 'Pamela Reif', min: 10 },
+  { id: 'Ew3X6_xoJQ8', title: '10 Min Plank Challenge', by: '10 plank moves', min: 10 },
+  { id: '54x6yjnzLms', title: '10 Min Lower Abs', by: 'Pamela Reif', min: 10 },
+  { id: 'tNaoARG9E8w', title: '15 Min Jump Rope HIIT', by: 'MadFit', min: 15 }
+];
+async function renderWorkouts() {
+  const main = $('#main'), t = today(), mon = weekMonday(t);
+  const data = await loadRange(addDays(t, -60), t);
+  const mine = data.wos.filter(w => w.user_id === me.id);
+  const doneWeek = (key) => mine.find(w => isProg(w) && noteKey(w).startsWith('prog:' + key) && w.day >= mon);
+  const lastProg = (key) => mine.filter(w => isProg(w) && noteKey(w).startsWith('prog:' + key) && w.weight).sort((a, b) => (a.day < b.day ? 1 : -1))[0];
+  const n = PROGRAM.filter(p => doneWeek(p.key)).length, dow = new Date(t + 'T12:00:00').getDay();
+  const days = [[2, 'Tue', 'strength'], [3, 'Wed', 'cardio'], [4, 'Thu', 'lower']];
+  const card = (v, prog) => `<button class="vid" ${prog ? `data-prog="${prog}"` : 'data-x="1"'} data-vid="${v.id}"><img src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" loading="lazy"><span class="play">${ic('play', 18)}</span><span class="mins">${v.min} min</span><b>${esc(v.title)}</b><small>${esc(v.by)}</small></button>`;
+  main.innerHTML = `<div class="screen">
+    ${demoBanner()}
+    <div class="muted small">Tue · Wed · Thu</div><h1 style="margin:2px 0 14px">Workouts</h1>
+    <div class="card">
+      <div class="row between"><b>This week</b><span class="small" style="color:#d6c2ff;font-weight:700">${n} of 3 done</span></div>
+      <div class="wkdays">${days.map(([d, l, k]) => { const p = PROGRAM.find(x => x.key === k), ok = doneWeek(k);
+        return `<div class="wkd ${ok ? 'ok' : ''} ${dow === d ? 'now' : ''}"><small>${l}${dow === d ? ' · today' : ''}</small><b>${({ strength: 'Strength', cardio: 'Cardio', lower: 'Legs & core' })[k]}${ok ? ' ✓' : ''}</b></div>`; }).join('')}</div>
+    </div>
+    ${PROGRAM.map(p => { const last = lastProg(p.key), ok = doneWeek(p.key), sug = last ? (last.day >= mon ? +last.weight : +last.weight + (+last.weight >= 15 ? 5 : 2.5)) : null;
+      return `<div class="vsec"><div class="row between"><h3>${esc(p.title)}${ok ? ' <span class="okay">' + ic('check', 12, { sw: 3 }) + '</span>' : ''}</h3><span class="muted small">${esc(p.sub.split(' · ')[0])}</span></div>
+        ${p.weights ? `<div class="wchip">${ic('activity', 15)} ${last ? `Last time <b>${fmt1(last.weight)} lb</b>${ok ? '' : ` · try <b>${fmt1(sug)} lb</b> this week`}` : 'Log your weight after; next week we\'ll suggest a little heavier'}</div>` : ''}
+        <div class="vids">${p.videos.map(v => card(v, p.key)).join('')}</div></div>`; }).join('')}
+    <div class="vsec"><div class="row between"><h3>Challenge extras</h3><span class="muted small">Squats, core, skipping</span></div>
+      <div class="vids">${EXTRAS.map(v => card(v)).join('')}</div></div>
+  </div>`;
+  $$('[data-prog]').forEach(b => b.onclick = () => openWorkoutVideo(PROGRAM.find(p => p.key === b.dataset.prog), b.dataset.vid, lastProg(b.dataset.prog), doneWeek(b.dataset.prog)));
+  $$('[data-x]').forEach(b => b.onclick = () => openVideoOnly(b.dataset.vid));
 }
 
 // ============ CALENDAR ============
@@ -663,7 +755,7 @@ async function renderCalendar() {
   const from = ymd(first), to = ymd(new Date(y, mo - 1, daysIn));
   const uidv = state.viewUser;
   if (hiddenFor(byId(uidv))) {
-    main.innerHTML = `<div class="screen">${demoBanner()}<div class="topbar"><h1>Calendar</h1></div>${peopleChips()}${privateCard(byId(uidv), 'her walks and workouts')}</div>`;
+    main.innerHTML = `<div class="screen">${demoBanner()}<div class="topbar"><button class="btn sm ghost" id="cal-back">${ic('arrow-left', 16)} Today</button><h1>Calendar</h1></div>${peopleChips()}${privateCard(byId(uidv), 'her walks and workouts')}</div>`;
     bindChips(renderCalendar); return;
   }
   const data = await loadRange(from, to, uidv);
@@ -678,7 +770,7 @@ async function renderCalendar() {
   }
   main.innerHTML = `<div class="screen">
     ${demoBanner()}
-    <div class="topbar"><h1>Calendar</h1></div>
+    <div class="topbar"><button class="btn sm ghost" id="cal-back">${ic('arrow-left', 16)} Today</button><h1>Calendar</h1></div>
     ${peopleChips()}
     <div class="card">
       <div class="row between" style="margin-bottom:12px">
@@ -1701,78 +1793,6 @@ function squadRace(t, data) {
   return pick.map(team => { const mem = team.map(i => ppl[i]).filter(Boolean); return { mem, steps: mem.reduce((s, p) => s + days.reduce((a, d) => a + (hiddenFor(p) ? 0 : dayTotals(p.id, d, data).steps), 0), 0) }; });
 }
 
-async function renderPlan() {
-  const main = $('#main'), t = today(), mon = weekMonday(t);
-  const data = await loadRange(addDays(t, -60), t);
-  const target = ladderTarget(t), wk = weekIndex(t) + 1;
-  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(mon, i));
-  const myWos = data.wos.filter(w => w.user_id === me.id);
-  const progThisWeek = (key) => myWos.find(w => isProg(w) && noteKey(w).startsWith('prog:' + key) && w.day >= mon);
-  const lastProg = (key) => myWos.filter(w => isProg(w) && noteKey(w).startsWith('prog:' + key) && w.weight).sort((a, b) => (a.day < b.day ? 1 : -1))[0];
-  const chalDone = (key) => myWos.filter(w => isChal(w) && noteKey(w).startsWith('ch:' + key + ':'));
-  const race = squadRace(t, data);
-  const sessionsDone = PROGRAM.filter(p => progThisWeek(p.key)).length;
-
-  main.innerHTML = `<div class="screen">
-    ${demoBanner()}
-    <div class="topbar"><h1>Plan</h1></div>
-
-    <div class="card deep">
-      <div class="row between"><span class="eyebrow">Step ladder · week ${wk}</span><span class="pill">${ic('target', 13)} ${fmtInt(target)} a day</span></div>
-      <div class="ladder">${weekDays.map(d => { const s = dayTotals(me.id, d, data).steps, hit = s >= ladderTarget(d), fut = d > t;
-        return `<div class="ld ${hit ? 'hit' : ''} ${d === t ? 'today' : ''} ${fut ? 'fut' : ''}"><span>${new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'narrow' })}</span><i>${hit ? ic('check', 14, { sw: 3 }) : fut ? '' : Math.round(Math.min(1, s / ladderTarget(d)) * 100) + '%'}</i></div>`; }).join('')}</div>
-      <p class="muted small" style="margin:8px 0 0">${target < 15000 ? `Next week: ${fmtInt(target + 1000)} a day. It goes up 1,000 every week until 15,000.` : 'You\'re at the top of the ladder: 15,000 a day. Keep it up!'}</p>
-    </div>
-
-    <div class="section-title">Workout days <span class="muted small" style="font-weight:600">· ${sessionsDone}/3 this week</span></div>
-    ${PROGRAM.map((p, i) => { const done = progThisWeek(p.key), last = lastProg(p.key);
-      const sug = p.weights ? (last ? (last.day >= mon ? +last.weight : +last.weight + (+last.weight >= 15 ? 5 : 2.5)) : null) : null;
-      return `<div class="card prog ${done ? 'done' : ''}">
-        <div class="row between"><div><span class="eyebrow">Day ${i + 1}</span><h3 style="margin:2px 0 0">${esc(p.title)}</h3><div class="muted small">${esc(p.sub)}</div></div>
-          ${done ? `<span class="okay big">${ic('check', 18, { sw: 3 })}</span>` : ''}</div>
-        ${p.weights ? `<div class="small" style="margin:8px 0 2px">${last ? `Last time: <b>${fmt1(last.weight)} lb</b>${done ? '' : ` · try <b>${fmt1(sug)} lb</b> this week 💪`}` : 'Log the weight you use, and next week we\'ll suggest a little heavier.'}</div>` : ''}
-        <div class="vids">${p.videos.map(v => `<button class="vid" data-prog="${p.key}" data-vid="${v.id}"><img src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" loading="lazy"><span class="play">${ic('play', 18)}</span><b>${esc(v.title)}</b><small>${esc(v.by)} · ${v.min} min</small></button>`).join('')}</div>
-      </div>`; }).join('')}
-
-    <div class="section-title">30-day challenges</div>
-    ${REP_CHALLENGES.map(c => { const doneRows = chalDone(c.key), n = doneRows.length + 1, todayDone = doneRows.some(w => w.day === t), finished = n > 30;
-      return `<div class="card rep"><div class="row" style="gap:12px">${tile(c.icon, finished ? 'gold' : 'pink', 20)}<div class="grow"><b>${esc(c.title)}</b>
-        <div class="muted small">${finished ? 'All 30 days done! 🏆' : todayDone ? `Day ${n - 1} done today ✓ · tomorrow: ${isRest(n) ? 'rest day' : repFor(c, n) + ' ' + c.unit}` : `Day ${n} of 30 · today: <b>${isRest(n) ? 'Rest day 😌' : repFor(c, n) + ' ' + c.unit}</b>`}</div>
-        <div class="bar"><i style="width:${Math.min(100, (n - 1) / 30 * 100)}%"></i></div></div></div>
-        ${!finished && !todayDone ? `<div class="row" style="gap:8px;margin-top:10px">${c.video ? `<button class="btn sm grow" data-rvid="${c.video}">${ic('play', 14)} Follow along</button>` : ''}<button class="btn sm primary grow" data-rep="${c.key}">${ic('check', 14)} ${isRest(n) ? 'Rested' : 'Done'}</button></div>` : ''}
-      </div>`; }).join('')}
-
-    <div class="section-title">Step challenges</div>
-    ${race ? `<div class="card"><div class="row between"><b>👭 Sister Squad Step Race</b><span class="muted small">Mon–Fri</span></div>
-      <div class="race">${race.map((tm, i) => `<div class="team ${race[0].steps === race[1].steps ? '' : (tm.steps >= race[1 - i].steps ? 'lead' : '')}"><div class="row" style="gap:4px">${tm.mem.map(p => avatar(p, 'sm')).join('')}</div><div class="small">${tm.mem.map(p => esc(p.display_name)).join(' & ')}</div><b>${fmtInt(tm.steps)}</b></div>`).join('<div class="vs">vs</div>')}</div>
-      <div class="muted small">New teams every Monday.</div></div>` : ''}
-    <div class="card">${STEP_CHALLENGES.filter(c => c.key !== 'sister').map(c => { const s = stepChallengeStatus(c, me.id, t, data);
-      const others = profiles.filter(p => p.id !== me.id && !hiddenFor(p) && c.key !== 'rainbow' && stepChallengeStatus(c, p.id, t, data).done);
-      return `<div class="sc ${s.done ? 'done' : ''}"><div class="emo">${c.emoji}</div><div class="grow"><b>${esc(c.title)}</b> ${s.done ? `<span class="okay">${ic('check', 12, { sw: 3 })}</span>` : ''}
-        <div class="muted small">${esc(c.goal)}</div>${s.done ? '' : `<div class="bar"><i style="width:${Math.round(s.pct * 100)}%"></i></div>`}<div class="small" style="margin-top:3px">${esc(s.txt)}</div>
-        ${others.length ? `<div class="row" style="gap:4px;margin-top:4px">${others.map(p => avatar(p, 'sm')).join('')}<span class="muted small">done it too</span></div>` : ''}
-        ${c.key === 'rhythm' && !s.done ? `<button class="btn sm" data-sc="rhythm" style="margin-top:6px">💃 I did it</button>` : ''}
-        ${c.key === 'sparkle' && !s.done && !myWos.some(w => isChal(w) && noteKey(w) === 'sc:sparkle' && w.day === t) ? `<button class="btn sm" data-sc="sparkle" style="margin-top:6px">🌟 Scenic walk today</button>` : ''}
-      </div></div>`; }).join('')}</div>
-  </div>`;
-
-  $$('[data-vid]').forEach(b => b.onclick = () => openWorkoutVideo(PROGRAM.find(p => p.key === b.dataset.prog), b.dataset.vid, lastProg(b.dataset.prog), progThisWeek(b.dataset.prog)));
-  $$('[data-rvid]').forEach(b => b.onclick = () => openVideoOnly(b.dataset.rvid));
-  $$('[data-rep]').forEach(b => b.onclick = async () => {
-    const c = REP_CHALLENGES.find(x => x.key === b.dataset.rep), n = chalDone(c.key).length + 1;
-    b.disabled = true;
-    try {
-      await api.insert('workouts', { day: t, category: 'Challenge', exercise: c.title, reps: isRest(n) ? null : repFor(c, n), notes: `ch:${c.key}:${n}`, duration_min: isRest(n) ? null : (c.key === 'skip' ? Math.max(2, Math.round(repFor(c, n) / 100)) : 3) });
-      toast(isRest(n) ? 'Rest day ticked off 😌' : n === 30 ? `${c.title} complete! 🏆` : `Day ${n} done! 🔥`); renderPlan();
-    } catch (e) { toast(e.message); b.disabled = false; }
-  });
-  $$('[data-sc]').forEach(b => b.onclick = async () => {
-    const c = STEP_CHALLENGES.find(x => x.key === b.dataset.sc); b.disabled = true;
-    try { await api.insert('workouts', { day: t, category: 'Challenge', exercise: c.title, notes: 'sc:' + c.key }); toast(c.key === 'rhythm' ? 'Rhythm & Steps done! 💃' : 'Scenic walk noted 🌟 Hit 12,000 today to finish it'); renderPlan(); }
-    catch (e) { toast(e.message); b.disabled = false; }
-  });
-}
-
 // YouTube player inside the app (full screen allowed). When the video ends, the workout ticks itself off.
 let ytApi = null;
 const loadYT = () => ytApi ||= new Promise((res) => {
@@ -1810,7 +1830,7 @@ function openWorkoutVideo(p, id, last, doneAlready) {
       const wt = p.weights ? num($('#wo-weight', sh)?.value) : null;
       try {
         await api.insert('workouts', { day: today(), category: 'Program', exercise: `${p.title} · ${v.by}`, weight: wt, weight_unit: 'lb', duration_min: v.min, calories: Math.round(v.min * p.cal), notes: `prog:${p.key}:${id}` });
-        toast(auto ? `${p.title} done! Ticked off ✅` : `${p.title} logged ✅`); closeSheet(); if (state.tab === 'plan') renderPlan();
+        closeSheet(); reportCounts(); afterDailyTick(today());
       } catch (e) { saved = false; $('#wo-err', sh).textContent = e.message; }
     };
     $('#wo-done', sh).onclick = () => save(false);
@@ -1947,7 +1967,7 @@ function phoneStepsCard() {
         <p class="muted small" style="margin-top:0">You'll see a quiet "steps today" note in your notifications. That's what keeps it counting. It starts again by itself if your phone restarts.</p>
         ${chipState.batteryOk === false ? `<div class="notice" style="margin-bottom:10px">Samsung may put SquadFit to sleep and stop the counting. Tap below, then choose <b>Allow</b>.</div><button class="btn block" id="chip-battery">Keep SquadFit counting (battery)</button>` : ''}
         <label class="row" style="gap:12px;align-items:flex-start;margin:4px 0 12px;cursor:pointer"><input type="checkbox" id="remind-tg" ${chipState.reminders !== false ? 'checked' : ''} style="width:22px;height:22px;flex:none;margin-top:2px;accent-color:#ff2fa6">
-          <span><b>Meal & water reminders</b><br><span class="small muted">A nudge at breakfast, lunch and dinner (and for water) only if you haven't logged it yet.</span></span></label>
+          <span><b>Reminders</b><br><span class="small muted">10am breakfast, 1pm lunch, 4pm today's challenge, 7pm dinner. Only if you haven't done it yet.</span></span></label>
         <button class="btn primary block" id="hc-sync">${ic('activity', 16)} Update my steps now</button>
         <button class="btn ghost block" id="chip-off">Turn off all-day counting</button>`
       : `${chipState.error ? `<p class="small" style="color:var(--danger)">Couldn't start counting: ${esc(chipState.error).slice(0, 140)}</p>` : ''}<p class="small" style="margin-top:0">Let SquadFit count your steps all day by itself, even when the app is closed. No Start button, no other app needed.</p>

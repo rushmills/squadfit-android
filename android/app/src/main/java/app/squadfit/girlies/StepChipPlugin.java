@@ -53,6 +53,8 @@ public class StepChipPlugin extends Plugin {
         android.os.PowerManager pm = (android.os.PowerManager) c.getSystemService(Context.POWER_SERVICE);
         r.put("batteryOk", pm == null || pm.isIgnoringBatteryOptimizations(c.getPackageName()));
         r.put("svcStart", StepStore.prefs(c).getLong("svcStart", 0));
+        r.put("lastEvent", StepStore.prefs(c).getLong("lastAt", 0));
+        r.put("native", 9);
         try { r.put("days", new JSObject(StepStore.daysJson(c))); } catch (Exception e) { r.put("days", new JSObject()); }
         try {
             JSObject m = new JSObject();
@@ -66,10 +68,18 @@ public class StepChipPlugin extends Plugin {
     private void startCounting() {
         Context c = getContext();
         StepStore.setEnabled(c, true);
+        StepWatchdog.schedule(c);
         if (!StepService.running) {
             try { ContextCompat.startForegroundService(c, new Intent(c, StepService.class)); }
             catch (Exception e) { StepStore.prefs(c).edit().putString("err", String.valueOf(e)).apply(); }
         }
+    }
+
+    /** Fresh count straight from the chip (waits up to 1.5 s), then the usual status. */
+    @PluginMethod
+    public void refresh(PluginCall call) {
+        if (StepStore.enabled(getContext()) && hasPermission(getContext()) && !StepService.running) startCounting();
+        StepReader.readNow(getContext(), 1500, () -> call.resolve(state()));
     }
 
     @PluginMethod
